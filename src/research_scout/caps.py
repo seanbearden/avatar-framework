@@ -127,3 +127,7 @@ OPPORTUNITIES_MAX_PUSHES_PER_WEEK = 3
 VENDOR_MAX_QUESTIONS_PER_WEEK = 10  # every door together
 VENDOR_MAX_MCP_CALLS_PER_QUESTION = 2  # tools/call on one docs server, per question
 VENDOR_MAX_PROBES_PER_RUN = 8  # docs bases checked for doors in one run (each at most monthly)
+# Step 2 (vendor_read.py): a model reads a lead's pages into an answer that code confirms.
+VENDOR_MAX_READS_PER_RUN = 5
+VENDOR_MAX_USD_PER_WEEK = 0.50  # inside the $3/day and $50/month above, never on top
+VENDOR_MAX_ANSWERS_PER_PUSH = 3  # confirmed answers added to the funding push

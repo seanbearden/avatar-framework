@@ -121,3 +121,9 @@ AUDIENCE_MAX_PUSHES_PER_DAY = 1  # the field report
 # The opportunity lane (docs/opportunities.md): GitHub's API and public pages, no model calls,
 # so no dollars. The limit is on the owner's attention. Config cannot raise it.
 OPPORTUNITIES_MAX_PUSHES_PER_WEEK = 3
+
+# Ask the vendor (docs/ask-vendor.md), step 1: vendors' docs MCP servers and llms.txt, no model,
+# so no dollars. The limits are on the load the avatar puts on vendors' servers.
+VENDOR_MAX_QUESTIONS_PER_WEEK = 10  # every door together
+VENDOR_MAX_MCP_CALLS_PER_QUESTION = 2  # tools/call on one docs server, per question
+VENDOR_MAX_PROBES_PER_RUN = 8  # docs bases checked for doors in one run (each at most monthly)

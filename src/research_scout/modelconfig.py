@@ -69,8 +69,10 @@ class VettingConfig(ModelSpec):
     model: str = "claude-sonnet-5-5"
     effort: Literal["low", "medium", "high"] = "medium"
     max_output_tokens: int = Field(default=2500, ge=256, le=8000)
-    max_items_per_run: int = Field(default=10, ge=1, le=100)
-    min_triage_score: float = Field(default=0.3, ge=0.0, le=1.0)
+    # The slots are what limits vetting; they are filled by rank from everything at or over
+    # the floor (config/models.yaml says why).
+    max_items_per_run: int = Field(default=20, ge=1, le=100)
+    min_triage_score: float = Field(default=0.1, ge=0.0, le=1.0)
     explore_items: int = Field(default=1, ge=0, le=20)
     fetch_readme: bool = True
     fetch_papers: bool = True

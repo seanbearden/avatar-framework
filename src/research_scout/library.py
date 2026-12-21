@@ -272,6 +272,17 @@ class Library:
             out[r["item_id"]] = float(r["score"])
         return out
 
+    def latest_payload(self, judge: str, item_id: str) -> dict[str, Any]:
+        """What this judge last said about an item, whatever its version ({} if nothing)."""
+        row = self.db.execute(
+            "SELECT payload FROM judgements WHERE judge=? AND item_id=? ORDER BY id DESC LIMIT 1",
+            (judge, item_id),
+        ).fetchone()
+        if row is None:
+            return {}
+        data = json.loads(row["payload"])
+        return data if isinstance(data, dict) else {}
+
     def latest_version(self, judge: str) -> str | None:
         row = self.db.execute(
             "SELECT judge_version FROM judgements WHERE judge=? ORDER BY id DESC LIMIT 1", (judge,)

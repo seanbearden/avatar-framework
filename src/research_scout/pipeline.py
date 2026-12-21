@@ -236,7 +236,9 @@ def select_for_vetting(
 ) -> list[tuple[Item, float, str]]:
     """Pick what is escalated this run: (item, triage score, reason).
 
-    Reason "threshold": the best triage scores at or above the bar, best first. Reason
+    Reason "threshold": the best triage scores at or above the bar, best first, up to
+    `vet.max_items`. The bar is kept low on purpose (config/models.yaml): it is a floor under
+    which triage saw nothing but shared words, and the slots are what choose, by rank. Reason
     "peer": links other agents sent, whatever their triage score, oldest first, up to
     `vet.peer_items`; the avatar tells those agents which of their links held up, and the owner sees
     the same in the digest, so every one of them gets a real check. Reason

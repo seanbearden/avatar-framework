@@ -43,6 +43,17 @@ PROMPT_VERSION = "5"
 MAX_RECORD_CHARS = 1500
 MAX_DETAIL_CHARS = 24_000
 
+# What a verdict is called when the item is put in front of the owner. "surface" and "hold" both say
+# the item bears on one of his problems; they differ in how much evidence stands behind it. So
+# what he is sent privately carries the verdict as a label, and only "drop" keeps an item from
+# him (delivery.py). Anything said in public is stricter and still needs "surface"
+# (notebook.py, peers.py).
+VERDICT_LABELS: dict[str, str] = {
+    "surface": "Worth a look",
+    "hold": "Promising, thin evidence",
+}
+PASSED = frozenset(VERDICT_LABELS)
+
 # The money paragraph names the owner's own problems, so its text is private config
 # (house_rules.py); MONEY is what anyone else's copy uses instead.
 MONEY = """When an item is about money (income, offers, programmes), vet it as a sceptical \
@@ -180,8 +191,8 @@ class VetJudge:
         *,
         model_id: str,
         max_output_tokens: int,
-        max_items: int = 10,
-        min_triage_score: float = 0.3,
+        max_items: int = 20,
+        min_triage_score: float = 0.1,
         explore_items: int = 1,
         peer_items: int = 25,
         detail_fn: Callable[[Item], str] | None = None,

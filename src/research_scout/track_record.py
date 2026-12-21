@@ -1,0 +1,166 @@
+"""Who is behind an item: a looked-up record of the source, for the vetter.
+
+the owner's rule is to vet the source as well as the work. From an abstract or a README alone the
+vetter can say little about the source, and it is told not to guess reputations from names.
+This gives it something checkable instead, for the few items that are escalated:
+
+    an arXiv paper (or a post linking to one)   its authors' records in OpenAlex: how many
+                                                works, how often cited, h-index, institution
+    a repository (or a post linking to one)     its owner's GitHub account: age, followers,
+                                                public repositories
+
+OpenAlex is open data (CC0). Reading it needs no key: a filtered list call costs $0.0001
+against a free daily allowance ($0.10 a day without a key, $1 with a free one; figures from
+help.openalex.org, read 2026-12-19). A paper takes two calls. OPENALEX_API_KEY is used when
+set, and is never required.
+
+A record is evidence about the source, never about the work, and it can be wrong: OpenAlex
+merges and splits authors by name, a new researcher has no record, and a preprint from
+yesterday may not be indexed yet. So a missing record says nothing, and the prompt says so.
+Nothing here raises on a failed lookup.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+
+from .details import USER_AGENT, _repo
+from .models import Item
+from .papers import arxiv_id
+
+OPENALEX = "https://api.openalex.org"
+GITHUB_USER = "https://api.github.com/users/{login}"
+MAX_AUTHORS = 6
+MAX_CHARS = 1500
+
+
+def _clean(text: object, limit: int = 80) -> str:
+    """One short line of plain text: names come from strangers and end up in a prompt."""
+    return re.sub(r"[<>\s]+", " ", str(text or "")).strip()[:limit]
+
+
+def _get(http: httpx.Client, url: str, params: dict[str, str] | None = None) -> Any:
+    headers = {}
+    key = os.environ.get("OPENALEX_API_KEY", "")
+    if key and url.startswith(OPENALEX):
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        resp = http.get(url, params=params, headers=headers)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+def paper_record(paper: str, http: httpx.Client) -> str:
+    """The authors' records for an arXiv paper, or "" when OpenAlex does not know it."""
+    paper = re.sub(r"v\d+$", "", paper)
+    found = _get(
+        http,
+        f"{OPENALEX}/works",
+        {
+            "filter": f"doi:10.48550/arxiv.{paper}",
+            "select": "id,cited_by_count,is_retracted,authorships",
+            "per_page": "1",
+        },
+    )
+    works = (found or {}).get("results") or []
+    if not works or not isinstance(works[0], dict):
+        return ""
+    work = works[0]
+    ids = []
+    for a in (work.get("authorships") or [])[:MAX_AUTHORS]:
+        aid = str(((a or {}).get("author") or {}).get("id") or "").rsplit("/", 1)[-1]
+        if re.fullmatch(r"A\d+", aid):
+            ids.append(aid)
+    lines = []
+    if work.get("is_retracted"):
+        lines.append("OpenAlex marks this work as RETRACTED.")
+    if ids:
+        got = _get(
+            http,
+            f"{OPENALEX}/authors",
+            {
+                "filter": "openalex:" + "|".join(ids),
+                "select": "id,display_name,works_count,cited_by_count,summary_stats,"
+                "last_known_institutions",
+                "per_page": "100",
+            },
+        )
+        by_id = {
+            str(a.get("id") or "").rsplit("/", 1)[-1]: a
+            for a in (got or {}).get("results") or []
+            if isinstance(a, dict)
+        }
+        for aid in ids:  # in the paper's author order
+            a = by_id.get(aid)
+            if a is None:
+                continue
+            inst = (a.get("last_known_institutions") or [{}])[0] or {}
+            h = (a.get("summary_stats") or {}).get("h_index")
+            parts = [
+                f"{int(a.get('works_count') or 0)} works",
+                f"cited {int(a.get('cited_by_count') or 0)} times",
+            ]
+            if isinstance(h, int):
+                parts.append(f"h-index {h}")
+            if inst.get("display_name"):
+                parts.append(f"last known at {_clean(inst['display_name'])}")
+            lines.append(f"- {_clean(a.get('display_name'))}: " + ", ".join(parts))
+    if not lines:
+        return ""
+    total = len(work.get("authorships") or [])
+    head = f"Authors' records in OpenAlex (first {len(ids)} of {total}; matched by name, can err):"
+    return "\n".join([head, *lines])[:MAX_CHARS]
+
+
+def owner_record(full_name: str, http: httpx.Client, now: datetime | None = None) -> str:
+    """The GitHub account that owns a repository, or "" when it cannot be read."""
+    login = full_name.split("/", 1)[0]
+    if not re.fullmatch(r"[\w.-]{1,60}", login):
+        return ""
+    u = _get(http, GITHUB_USER.format(login=login))
+    if not isinstance(u, dict) or not u.get("created_at"):
+        return ""
+    try:
+        created = datetime.fromisoformat(str(u["created_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    years = ((now or datetime.now(UTC)) - created).days / 365.25
+    kind = "organisation" if u.get("type") == "Organization" else "user"
+    parts = [
+        f"{kind} account created {created.date().isoformat()} ({years:.1f} years ago)",
+        f"{int(u.get('followers') or 0)} followers",
+        f"{int(u.get('public_repos') or 0)} public repositories",
+    ]
+    if u.get("company"):
+        parts.append(f"states company {_clean(u['company'])} (self-reported)")
+    return (f"Repository owner on GitHub, {_clean(login)}: " + ", ".join(parts))[:MAX_CHARS]
+
+
+class TrackRecord:
+    """One looker-up for a whole run. Call it with an item; it returns text or ""."""
+
+    def __init__(self, client: httpx.Client | None = None) -> None:
+        self._http = client
+
+    def __call__(self, item: Item) -> str:
+        full_name = _repo(item)
+        paper = arxiv_id(item) if full_name is None else None
+        if full_name is None and paper is None:
+            return ""
+        if self._http is None:
+            self._http = httpx.Client(timeout=20.0, headers={"User-Agent": USER_AGENT})
+        if full_name is not None:
+            return owner_record(full_name, self._http)
+        assert paper is not None
+        return paper_record(paper, self._http)

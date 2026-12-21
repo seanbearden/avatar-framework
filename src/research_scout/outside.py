@@ -1,0 +1,307 @@
+"""The watcher outside Google: decides when the avatar moves to AWS, and when it comes back.
+
+It runs on GitHub's computers (.github/workflows/survival.yml, every six hours), so it is up when
+all of Google Cloud is not. It signs in to AWS and, when it can, to Google, without stored keys.
+
+Each run:
+
+* **the owner's switches first.** `control/STOP` in the AWS bucket (the workflow's `stop` button), or
+  STOP in Google's control bucket when Google can be read: the AWS body is switched off and
+  nothing moves. The last STOP reading from Google is kept, as `control/GCP_STOP` when set.
+* **Is Google alive?** Its heartbeat, when Google can be read, and the newest encrypted copy of the
+  library in the AWS bucket, which the scout writes there after every saved run. Either one under
+  36 hours old: alive.
+* **Move** only when both are over 60 hours old (Google's own ladder has had a day to retry and
+  change region), a copy exists to restore from, and Google was read within 30 days and said
+  STOP was not set. Without that reading it will not move: it cannot tell "down" from "stopped".
+* **Come back** as soon as Google is alive again: the AWS schedule goes off, the lease goes back,
+  and what the AWS body found is copied into Google's `lifeboat/` for the full scout to merge.
+
+It never deploys anything. It can turn one existing schedule on or off, start that one task,
+and read and write two buckets.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+ALIVE = timedelta(hours=36)
+DEAD = timedelta(hours=60)
+STOP_READING = timedelta(days=30)
+UNREADABLE_ALARM = timedelta(days=2)
+REPEAT_PUSH = timedelta(hours=24)
+STATE = "watch/state.json"
+LEASE = "live/body/lease.json"
+
+Notify = Callable[[str, str], None]
+
+
+class Blobs(Protocol):
+    def read(self, name: str) -> bytes | None: ...
+    def write(self, name: str, data: bytes) -> None: ...
+    def list(self, prefix: str) -> list[str]: ...
+    def delete(self, name: str) -> None: ...
+
+
+class AwsBody(Protocol):
+    def set_schedule(self, enabled: bool) -> None: ...
+    def run_now(self) -> bool: ...
+
+
+class Google(Protocol):
+    """Raises on any failure to read: unreadable is not the same as absent."""
+
+    def stop_set(self) -> bool: ...
+    def heartbeat(self) -> bytes | None: ...
+    def put_lifeboat(self, name: str, data: bytes) -> None: ...
+
+
+@dataclass
+class Outcome:
+    state: str
+    exit_code: int = 0
+    actions: list[str] = field(default_factory=list)
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def _iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def newest_copy_age(s3: Blobs, now: datetime) -> timedelta | None:
+    keys = [k for k in s3.list("replicas/manifests/") if k.endswith(".json")]
+    if not keys:
+        return None
+    return now - _iso(json.loads(s3.read(keys[-1]) or b"{}")["created"])
+
+
+def watch(
+    s3: Blobs,
+    body: AwsBody,
+    google: Google | None,
+    *,
+    notify: Notify | None = None,
+    now: datetime | None = None,
+    action: str = "check",
+) -> Outcome:
+    now = now or datetime.now(UTC)
+    state: dict[str, Any] = json.loads(s3.read(STATE) or b"{}")
+    out = Outcome("ok")
+
+    def save() -> None:
+        s3.write(STATE, json.dumps(state, indent=2, sort_keys=True).encode())
+
+    def push(key: str, title: str, text: str) -> None:
+        last = state.get("pushed", {}).get(key)
+        if notify is None or (last and now - _iso(last) < REPEAT_PUSH):
+            return
+        try:
+            notify(title, text)
+            state.setdefault("pushed", {})[key] = now.isoformat()
+        except Exception as exc:  # noqa: BLE001
+            out.detail["push_error"] = f"{type(exc).__name__}: {exc}"[:200]
+
+    def lease(active: str, why: str) -> None:
+        s3.write(
+            LEASE, json.dumps({"active": active, "since": now.isoformat(), "why": why}).encode()
+        )
+
+    def go_home(why: str) -> None:
+        body.set_schedule(False)
+        if current == "aws":
+            lease("primary", why)
+            out.actions.append(f"AWS body off, lease back to Google: {why}")
+
+    # the owner's own buttons in the workflow.
+    if action == "stop":
+        s3.write("control/STOP", b"")
+        out.actions.append("STOP set outside Google")
+    elif action == "resume":
+        s3.delete("control/STOP")
+        out.actions.append("STOP outside Google removed")
+
+    current = json.loads(s3.read(LEASE) or b"{}").get("active", "primary")
+    out.detail["active"] = current
+
+    # What Google says, if it can be read.
+    hb_age: timedelta | None = None
+    try:
+        if google is None:
+            raise RuntimeError("no Google sign-in")
+        stopped = google.stop_set()
+        state["gcp_stop"] = {"stop": stopped, "at": now.isoformat()}
+        if stopped:
+            s3.write("control/GCP_STOP", b"")
+        else:
+            s3.delete("control/GCP_STOP")
+        raw = google.heartbeat()
+        if raw is not None:
+            hb_age = now - _iso(json.loads(raw)["ts"])
+        readable = True
+    except Exception as exc:  # noqa: BLE001 - unreadable is a fact to weigh, not a crash
+        readable = False
+        out.detail["google"] = f"unreadable: {type(exc).__name__}: {exc}"[:200]
+    copy_age = newest_copy_age(s3, now)
+    out.detail |= {
+        "heartbeat_hours": None if hb_age is None else round(hb_age.total_seconds() / 3600, 1),
+        "copy_hours": None if copy_age is None else round(copy_age.total_seconds() / 3600, 1),
+    }
+
+    # 1. Stopped beats everything.
+    if s3.read("control/STOP") is not None or (state.get("gcp_stop") or {}).get("stop"):
+        go_home("stopped")
+        out.state = "stopped"
+        save()
+        return out
+
+    ages = [a for a in (hb_age, copy_age) if a is not None]
+    alive = any(a <= ALIVE for a in ages)
+    dead = bool(ages) and all(a > DEAD for a in ages)
+
+    if readable:
+        state["read_at"] = now.isoformat()
+    elif state.get("read_at") and now - _iso(state["read_at"]) > UNREADABLE_ALARM and alive:
+        # Google is fine (fresh copies) but this watcher cannot read it: a sign-in problem.
+        push(
+            "unreadable",
+            "Avatar watcher: cannot read Google Cloud",
+            "The avatar is fine, but the outside watcher has not been able to read Google for "
+            "two days, so it could not move the avatar to AWS if it had to.",
+        )
+        out.exit_code = 1
+
+    if current == "aws":
+        if alive:
+            go_home("Google is alive again")
+            push(
+                "home",
+                "Avatar: back on Google Cloud",
+                "Google answers again, so the AWS "
+                "body is off. What it found while away is merged on the next run.",
+            )
+        else:
+            aws_hb = s3.read("live/heartbeat.json")
+            aws_age = now - _iso(json.loads(aws_hb)["ts"]) if aws_hb else None
+            out.detail["aws_heartbeat_hours"] = (
+                None if aws_age is None else round(aws_age.total_seconds() / 3600, 1)
+            )
+            moved = state.get("moved_at")
+            if (aws_age is None or aws_age > ALIVE) and moved and now - _iso(moved) > ALIVE:
+                push(
+                    "aws-dead",
+                    "Avatar: the AWS body is not running either",
+                    "Google is down and the body on AWS has not saved a run in 36 hours.",
+                )
+                out.state, out.exit_code = "aws_dead", 1
+            else:
+                out.state = "on_aws"
+    elif dead:
+        seen = state.get("gcp_stop")
+        if not seen or seen.get("stop") or now - _iso(seen["at"]) > STOP_READING:
+            push(
+                "unsure",
+                "Avatar: Google looks down, and I am not moving it",
+                "I cannot confirm you did not stop it on purpose (no recent reading of STOP).",
+            )
+            out.state, out.exit_code = "dead_not_moved", 1
+        elif copy_age is None:
+            out.state, out.exit_code = "dead_no_copy", 1
+        else:
+            lease("aws", "Google silent for 60 hours")
+            state["moved_at"] = now.isoformat()
+            body.set_schedule(True)
+            started = body.run_now()
+            out.actions.append("lease to AWS, schedule on" + (", started" if started else ""))
+            push(
+                "moved",
+                "Avatar: moved to AWS",
+                "Nothing from Google Cloud for 60 hours, so the avatar now runs on AWS from "
+                "its last encrypted copy. It comes back by itself when Google answers.",
+            )
+            out.state, out.exit_code = "moved_to_aws", 1  # a failed run gets GitHub to email too
+
+    # What the AWS body found, into Google's lifeboat once Google can take it.
+    if readable and google is not None:
+        copied = set(state.get("copied", []))
+        for key in s3.list("live/export/"):
+            if key.endswith(".jsonl") and key not in copied:
+                google.put_lifeboat(key.rsplit("/", 1)[-1], s3.read(key) or b"")
+                copied.add(key)
+                out.actions.append(f"copied {key} to Google")
+        state["copied"] = sorted(copied)
+    save()
+    return out
+
+
+# ---- the real clients ------------------------------------------------------------------------
+
+
+class AwsSchedule:
+    """The AWS body's EventBridge schedule (created disabled by infra/aws/) and its task."""
+
+    def __init__(self, name: str, region: str, scheduler: Any = None, ecs: Any = None) -> None:
+        import boto3
+
+        self.name = name
+        self._sch = scheduler or boto3.client("scheduler", region_name=region)
+        self._ecs = ecs or boto3.client("ecs", region_name=region)
+
+    def set_schedule(self, enabled: bool) -> None:
+        s = self._sch.get_schedule(Name=self.name)
+        want = "ENABLED" if enabled else "DISABLED"
+        if s.get("State") == want:
+            return
+        keep = (
+            "GroupName",
+            "ScheduleExpression",
+            "ScheduleExpressionTimezone",
+            "FlexibleTimeWindow",
+            "Target",
+            "Description",
+        )
+        self._sch.update_schedule(Name=self.name, State=want, **{k: s[k] for k in keep if k in s})
+
+    def run_now(self) -> bool:
+        t = self._sch.get_schedule(Name=self.name)["Target"]
+        p = t["EcsParameters"]
+        vpc = p["NetworkConfiguration"]["awsvpcConfiguration"]
+        try:
+            r = self._ecs.run_task(
+                cluster=t["Arn"],
+                taskDefinition=p["TaskDefinitionArn"],
+                launchType="FARGATE",
+                count=1,
+                networkConfiguration={
+                    "awsvpcConfiguration": {
+                        "subnets": vpc["Subnets"],
+                        "securityGroups": vpc.get("SecurityGroups", []),
+                        "assignPublicIp": vpc.get("AssignPublicIp", "ENABLED"),
+                    }
+                },
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(r.get("tasks"))
+
+
+class GoogleBuckets:
+    def __init__(self, project: str) -> None:
+        from google.cloud import storage
+
+        c = storage.Client(project=project)
+        self._lib = c.bucket(f"{project}-avatar-research-scout")
+        self._ctl = c.bucket(f"{project}-avatar-control")
+
+    def stop_set(self) -> bool:
+        return self._ctl.get_blob("STOP") is not None
+
+    def heartbeat(self) -> bytes | None:
+        b = self._lib.get_blob("heartbeat.json")
+        return None if b is None else bytes(b.download_as_bytes())
+
+    def put_lifeboat(self, name: str, data: bytes) -> None:
+        self._lib.blob(f"lifeboat/{name}").upload_from_string(data)

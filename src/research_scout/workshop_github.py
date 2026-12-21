@@ -1,0 +1,253 @@
+"""GitHub calls the workshop makes, as the avatar's own account, and the checks on its token.
+
+Why a classic token and not a fine-grained one: GitHub's documentation lists "using fine-grained
+personal access token to contribute to public repos where the user is not a member" as a
+limitation of fine-grained tokens (docs.github.com, "Managing your personal access tokens",
+fetched 2026-12-19). Opening a pull request on someone else's project from a fork is exactly that.
+So the workshop uses a classic token, and the check below insists on the narrowest classic scope
+that can do it: `public_repo`, which reaches public repositories only. the owner's private
+repositories, the avatar repository included, are out of its reach whatever the code does.
+
+What this module never does: merge (there is no call to a merge endpoint, and a test fails if one
+appears), close or reopen anyone's issue or pull request, review, approve, label, assign, star,
+follow, or edit anything under `.github/`. It writes exactly three kinds of thing: commits on
+its own fork, pull requests, and comments (`comment`), each capped by the caller.
+"""
+
+from __future__ import annotations
+
+import base64
+import time
+from typing import Any
+
+import httpx
+
+API = "https://api.github.com"
+# Scopes a workshop token may carry. Anything wider (repo, workflow, admin:*, delete_repo, ...)
+# is refused: the workshop runs next to text written by strangers.
+ALLOWED_SCOPES = frozenset({"public_repo", "read:user", "user:email"})
+USER_AGENT = "avatar-account-workshop (the owner's AI; https://example.com/avatar)"
+
+
+class TokenRefused(RuntimeError):
+    """The token is for the wrong account or can do more than the workshop needs."""
+
+
+class GitHub:
+    def __init__(
+        self,
+        token: str,
+        *,
+        login: str,
+        client: httpx.Client | None = None,
+        sleep: Any = time.sleep,
+    ) -> None:
+        self.login = login
+        self._sleep = sleep
+        self._http = client or httpx.Client(timeout=30.0)
+        self._headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": USER_AGENT,
+        }
+
+    # ---- plumbing --------------------------------------------------------------------------
+
+    def _req(self, method: str, path: str, **kw: Any) -> httpx.Response:
+        url = path if path.startswith("http") else API + path
+        if "/merge" in url and not url.endswith("/merge-upstream"):
+            raise AssertionError("the workshop never merges")  # belt and braces; see the test
+        r = self._http.request(method, url, headers=self._headers, **kw)
+        return r
+
+    def _json(self, method: str, path: str, **kw: Any) -> Any:
+        r = self._req(method, path, **kw)
+        r.raise_for_status()
+        return r.json() if r.content else None
+
+    # ---- identity --------------------------------------------------------------------------
+
+    def check_token(self) -> dict[str, Any]:
+        """Refuse a token for another account, or one with scopes beyond ALLOWED_SCOPES."""
+        r = self._req("GET", "/user")
+        r.raise_for_status()
+        who = r.json().get("login", "")
+        if who.lower() != self.login.lower():
+            raise TokenRefused(f"token is for {who!r}, not the avatar's account {self.login!r}")
+        header = r.headers.get("x-oauth-scopes")
+        if header is None:
+            raise TokenRefused(
+                "not a classic token: fine-grained tokens cannot open pull requests on projects "
+                "the account is not a member of; create a classic token with only public_repo"
+            )
+        scopes = {s.strip() for s in header.split(",") if s.strip()}
+        extra = scopes - ALLOWED_SCOPES
+        if extra:
+            raise TokenRefused(f"token has scopes beyond public_repo: {sorted(extra)}")
+        if "public_repo" not in scopes:
+            raise TokenRefused("token lacks public_repo, so it cannot open pull requests")
+        return {"login": who, "scopes": sorted(scopes)}
+
+    # ---- reading ---------------------------------------------------------------------------
+
+    def search_issues(self, q: str, *, per_page: int = 30) -> list[dict[str, Any]]:
+        data = self._json(
+            "GET", "/search/issues", params={"q": q, "per_page": per_page, "sort": "updated"}
+        )
+        self._sleep(2.1)  # search allows 30 requests a minute
+        return list(data.get("items", []))
+
+    def repo(self, full_name: str) -> dict[str, Any]:
+        return dict(self._json("GET", f"/repos/{full_name}"))
+
+    def issue(self, full_name: str, number: int) -> dict[str, Any]:
+        return dict(self._json("GET", f"/repos/{full_name}/issues/{number}"))
+
+    def issue_comments(self, full_name: str, number: int) -> list[dict[str, Any]]:
+        return list(
+            self._json(
+                "GET", f"/repos/{full_name}/issues/{number}/comments", params={"per_page": 50}
+            )
+        )
+
+    def file(self, full_name: str, path: str, ref: str | None = None) -> str | None:
+        params = {"ref": ref} if ref else None
+        r = self._req("GET", f"/repos/{full_name}/contents/{path}", params=params)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        data = r.json()
+        if not isinstance(data, dict) or data.get("type") != "file":
+            return None
+        if data.get("encoding") == "base64":
+            return base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
+        return None
+
+    def head_sha(self, full_name: str, branch: str) -> str:
+        return str(self._json("GET", f"/repos/{full_name}/commits/{branch}")["sha"])
+
+    def tree(self, full_name: str, sha: str) -> list[str]:
+        data = self._json("GET", f"/repos/{full_name}/git/trees/{sha}", params={"recursive": "1"})
+        return [t["path"] for t in data.get("tree", []) if t.get("type") == "blob"]
+
+    def pull(self, full_name: str, number: int) -> dict[str, Any]:
+        return dict(self._json("GET", f"/repos/{full_name}/pulls/{number}"))
+
+    def pull_files(self, full_name: str, number: int) -> list[str]:
+        data = self._json(
+            "GET", f"/repos/{full_name}/pulls/{number}/files", params={"per_page": 100}
+        )
+        return [f["filename"] for f in data if f.get("status") != "removed"]
+
+    def pull_reviews(self, full_name: str, number: int) -> list[dict[str, Any]]:
+        return list(
+            self._json(
+                "GET", f"/repos/{full_name}/pulls/{number}/reviews", params={"per_page": 100}
+            )
+        )
+
+    def pull_review_comments(self, full_name: str, number: int) -> list[dict[str, Any]]:
+        return list(
+            self._json(
+                "GET", f"/repos/{full_name}/pulls/{number}/comments", params={"per_page": 100}
+            )
+        )
+
+    def comment(self, full_name: str, number: int, body: str) -> str:
+        """One comment on an issue or pull request. Callers cap how often this happens."""
+        data = self._json(
+            "POST", f"/repos/{full_name}/issues/{number}/comments", json={"body": body}
+        )
+        return str(data["html_url"])
+
+    def open_pulls_by_me(self) -> list[dict[str, Any]]:
+        return self.search_issues(f"is:pr is:open author:{self.login}", per_page=50)
+
+    # ---- writing (own fork, and one pull request) -----------------------------------------
+
+    def fork(self, full_name: str, *, wait_s: float = 60.0) -> str:
+        """Fork into the avatar's account (or find the fork it already has) and wait for it."""
+        name = full_name.split("/", 1)[1]
+        mine = f"{self.login}/{name}"
+        r = self._req("GET", f"/repos/{mine}")
+        if r.status_code == 200 and (r.json().get("parent") or {}).get("full_name") == full_name:
+            return mine
+        data = self._json("POST", f"/repos/{full_name}/forks", json={"default_branch_only": True})
+        mine = data["full_name"]
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if self._req("GET", f"/repos/{mine}/commits").status_code == 200:
+                return str(mine)
+            self._sleep(3)
+        raise TimeoutError(f"fork {mine} was not ready in {wait_s:.0f}s")
+
+    def push_commit(
+        self,
+        fork: str,
+        *,
+        branch: str,
+        base_sha: str,
+        files: dict[str, str],
+        message: str,
+        update: bool = False,
+    ) -> str:
+        """One commit on a branch of the fork, built through the Git data API (no clone). New
+        branch by default; with `update`, a commit on top of the branch (base_sha = its head)."""
+        for path in files:
+            if path.startswith(".github/") or path.startswith("/") or ".." in path.split("/"):
+                raise ValueError(f"the workshop does not write {path}")
+        base = self._json("GET", f"/repos/{fork}/git/commits/{base_sha}")
+        entries = []
+        for path, content in files.items():
+            blob = self._json(
+                "POST",
+                f"/repos/{fork}/git/blobs",
+                json={"content": content, "encoding": "utf-8"},
+            )
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        tree = self._json(
+            "POST",
+            f"/repos/{fork}/git/trees",
+            json={"base_tree": base["tree"]["sha"], "tree": entries},
+        )
+        commit = self._json(
+            "POST",
+            f"/repos/{fork}/git/commits",
+            json={"message": message, "tree": tree["sha"], "parents": [base_sha]},
+        )
+        if update:
+            self._json(
+                "PATCH", f"/repos/{fork}/git/refs/heads/{branch}", json={"sha": commit["sha"]}
+            )
+        else:
+            self._json(
+                "POST",
+                f"/repos/{fork}/git/refs",
+                json={"ref": f"refs/heads/{branch}", "sha": commit["sha"]},
+            )
+        return str(commit["sha"])
+
+    def sync_fork(self, fork: str, branch: str) -> None:
+        """Bring the fork's default branch up to upstream, so the base commit exists in it."""
+        r = self._req("POST", f"/repos/{fork}/merge-upstream", json={"branch": branch})
+        if r.status_code not in (200, 409, 422):
+            r.raise_for_status()
+
+    def open_pull(
+        self, upstream: str, *, head: str, base: str, title: str, body: str
+    ) -> dict[str, Any]:
+        return dict(
+            self._json(
+                "POST",
+                f"/repos/{upstream}/pulls",
+                json={
+                    "title": title,
+                    "head": head,
+                    "base": base,
+                    "body": body,
+                    "maintainer_can_modify": True,
+                    "draft": False,
+                },
+            )
+        )

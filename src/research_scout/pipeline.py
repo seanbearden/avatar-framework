@@ -1,0 +1,363 @@
+"""The scout run as a LangGraph graph.
+
+    START -> fetch -> store -> judge -+-> END                      (no paid judges configured)
+                                      +-> triage -+-> END          (triage only)
+                                                  +-> vet -> END   (escalation to a dearer model)
+
+Free work is the trunk; each paid step is a branch that exists only when it was configured for
+this run. A later step (a sandbox that runs code, delivery) slots in the same way.
+
+Failure isolation: one source failing is recorded and the run continues with the others. Its
+cursor is not advanced, so the next run covers the gap.
+"""
+
+from __future__ import annotations
+
+import random
+from datetime import UTC, datetime, timedelta
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from .interests import InterestModel
+from .judges import Judge
+from .judges.triage import JudgeError, TriageJudge
+from .judges.vet import VetJudge
+from .ledger import BudgetExceeded
+from .library import Library
+from .models import Item
+from .sources import Source
+
+DEFAULT_LOOKBACK = timedelta(days=3)
+PEER_SOURCE = "peers"  # peers.SOURCE: links other AI agents sent the avatar
+# Re-read this much before the cursor on every run. Duplicates cost nothing (the library
+# de-duplicates), and sources index late arrivals out of order.
+OVERLAP = timedelta(days=1)
+
+
+class ScoutState(TypedDict, total=False):
+    fetched: list[Item]
+    newest: dict[str, str]
+    errors: dict[str, str]
+    notes: dict[str, str]
+    counts: dict[str, dict[str, int]]
+    judged: int
+    triage: dict[str, Any]
+    vet: dict[str, Any]
+
+
+def since_for(library: Library, source: str, now: datetime, lookback: timedelta) -> datetime:
+    cursor = library.get_cursor(source)
+    if cursor is None:
+        return now - lookback
+    return min(datetime.fromisoformat(cursor) - OVERLAP, now - OVERLAP)
+
+
+def build_graph(
+    library: Library,
+    sources: list[Source],
+    judges: list[Judge],
+    interests: InterestModel,
+    run_id: str,
+    *,
+    now: datetime | None = None,
+    lookback: timedelta = DEFAULT_LOOKBACK,
+    triage: TriageJudge | None = None,
+    vet: VetJudge | None = None,
+) -> Any:
+    now = now or datetime.now(UTC)
+    if vet is not None and triage is None:
+        raise ValueError("vetting escalates from triage, so it needs triage switched on")
+
+    def fetch(state: ScoutState) -> ScoutState:
+        fetched: list[Item] = []
+        errors: dict[str, str] = {}
+        newest: dict[str, str] = {}
+        counts: dict[str, dict[str, int]] = {}
+        notes: dict[str, str] = {}  # read, but imperfectly: reported, and the run is still ok
+        for src in sources:
+            try:
+                items = src.fetch(since_for(library, src.name, now, lookback), interests)
+            except Exception as exc:  # noqa: BLE001 - isolate any source failure
+                errors[src.name] = f"{type(exc).__name__}: {exc}"
+                continue
+            counts[src.name] = {"fetched": len(items), "new": 0, "changed": 0}
+            # A source made of several feeds reports the ones that failed without losing the
+            # rest; they show up as errors, so the run is marked partial and the digest says so.
+            for part, err in getattr(src, "warnings", {}).items():
+                errors[f"{src.name}:{part}"] = err
+            for part, note in getattr(src, "notes", {}).items():
+                notes[f"{src.name}:{part}"] = note
+            fetched.extend(items)
+            if items:
+                newest[src.name] = max(i.published for i in items).astimezone(UTC).isoformat()
+        return {
+            "fetched": fetched, "errors": errors, "newest": newest, "counts": counts,
+            "notes": notes,
+        }  # fmt: skip
+
+    def store(state: ScoutState) -> ScoutState:
+        counts = state.get("counts", {})
+        for item in state.get("fetched", []):
+            is_new, changed = library.add_sighting(item, run_id)
+            counts[item.source]["new"] += int(is_new)
+            counts[item.source]["changed"] += int(changed)
+        for name, value in state.get("newest", {}).items():
+            prev = library.get_cursor(name)
+            if prev is None or value > prev:
+                library.set_cursor(name, value)
+        return {"counts": counts}
+
+    def judge(state: ScoutState) -> ScoutState:
+        return {"judged": run_judges(library, judges, interests, run_id)}
+
+    g = StateGraph(ScoutState)
+    g.add_node("fetch", fetch)
+    g.add_node("store", store)
+    g.add_node("judge", judge)
+    g.add_edge(START, "fetch")
+    g.add_edge("fetch", "store")
+
+    def triage_node(state: ScoutState) -> ScoutState:
+        assert triage is not None
+        return {"triage": run_triage(library, triage, interests, run_id)}
+
+    g.add_node("triage", triage_node)
+    g.add_edge("store", "judge")
+    # Paid work is a branch, taken only when a triage judge was configured for this run.
+    g.add_conditional_edges(
+        "judge",
+        lambda _: "triage" if triage is not None else "done",
+        {"triage": "triage", "done": END},
+    )
+
+    def vet_node(state: ScoutState) -> ScoutState:
+        assert triage is not None and vet is not None
+        return {"vet": run_vetting(library, vet, triage, interests, run_id)}
+
+    g.add_node("vet", vet_node)
+    # The escalation branch: only what triage rated highly goes on to the dearer model.
+    g.add_conditional_edges(
+        "triage",
+        lambda _: "vet" if vet is not None else "done",
+        {"vet": "vet", "done": END},
+    )
+    g.add_edge("vet", END)
+    return g.compile()
+
+
+def run_judges(library: Library, judges: list[Judge], interests: InterestModel, run_id: str) -> int:
+    """Judge every library item whose current content this judge version has not seen.
+
+    Because it works from the library and not from this run's fetch, the same function is the
+    backfill: a new judge, a bumped version or an edited interest model re-scores the whole
+    library the next time it runs, next to the old scores.
+    """
+    n = 0
+    for j in judges:
+        version = f"{j.version}+{interests.fingerprint()}"
+        for item in list(library.unjudged(j.name, version)):
+            library.add_judgement(j.judge(item, interests), run_id)
+            n += 1
+    return n
+
+
+MAX_CONSECUTIVE_ERRORS = 3
+
+
+def select_for_triage(
+    library: Library, judge: TriageJudge, interests: InterestModel, run_id: str
+) -> list[tuple[Item, bool]]:
+    """Pick which unjudged items the paid judge sees this run: (item, picked_at_random).
+
+    Most slots go to the best keyword scores (spend where the free signal points). A fixed
+    share goes to items drawn uniformly from the rest, because a judge that only ever sees the
+    keyword judge's favourites can never show what the keyword judge misses.
+    """
+    version = f"{judge.version}+{interests.fingerprint()}"
+    pool = list(library.unjudged(judge.name, version))
+    if len(pool) <= judge.max_items:
+        return [(i, False) for i in pool]
+    # Links other agents sent go first: they are few, and on keywords they lose to a day's
+    # papers almost every time, so they would sit unchecked. Vetting takes them from here.
+    peers = sorted((i for i in pool if i.source == PEER_SOURCE), key=lambda i: (i.published, i.id))
+    peers = peers[: judge.max_items // 2]
+    taken = {i.id for i in peers}
+    pool = [i for i in pool if i.id not in taken]
+    slots = judge.max_items - len(peers)
+    prior = library.scores("keyword")
+    pool.sort(key=lambda i: (-prior.get(i.id, 0.0), i.id))
+    n_explore = round(slots * judge.explore_share)
+    head = pool[: slots - n_explore]
+    rng = random.Random(run_id)  # reproducible from the run record
+    tail = rng.sample(pool[len(head) :], min(n_explore, len(pool) - len(head)))
+    return [(i, False) for i in peers + head] + [(i, True) for i in tail]
+
+
+def run_triage(
+    library: Library, judge: TriageJudge, interests: InterestModel, run_id: str
+) -> dict[str, Any]:
+    """Run the paid judge until it is done, out of budget, or failing repeatedly."""
+    out: dict[str, Any] = {"judged": 0, "skipped": 0, "usd": 0.0, "stopped": None}
+    streak = 0
+    for item, explored in select_for_triage(library, judge, interests, run_id):
+        try:
+            j = judge.judge(item, interests)
+        except BudgetExceeded as exc:
+            out["stopped"] = f"budget: {exc}"
+            break
+        except JudgeError as exc:
+            out["skipped"] += 1
+            streak += 1
+            if streak >= MAX_CONSECUTIVE_ERRORS:
+                out["stopped"] = f"{streak} failures in a row, last: {exc}"
+                break
+            continue
+        streak = 0
+        j.payload["explore"] = explored
+        library.add_judgement(j, run_id)
+        out["judged"] += 1
+    out["usd"] = round(judge.ledger.job_spent, 6)
+    return out
+
+
+def select_for_vetting(
+    library: Library, vet: VetJudge, triage: TriageJudge, interests: InterestModel, run_id: str
+) -> list[tuple[Item, float, str]]:
+    """Pick what is escalated this run: (item, triage score, reason).
+
+    Reason "threshold": the best triage scores at or above the bar, best first. Reason
+    "peer": links other agents sent, whatever their triage score, oldest first, up to
+    `vet.peer_items`; the avatar tells those agents which of their links held up, and the owner sees
+    the same in the digest, so every one of them gets a real check. Reason
+    "exploration": a few items drawn at random from below the bar. Without those we would only
+    ever learn what the vetter thinks of items triage liked, and could never tell whether the
+    bar is too high.
+
+    It works from the whole library, so an item that missed out on one run's slots is still a
+    candidate on the next.
+    """
+    fp = interests.fingerprint()
+    scores = library.scores(triage.name, f"{triage.version}+{fp}")
+    pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
+    above = [i for i in pool if scores[i.id] >= vet.min_triage_score]
+    above.sort(key=lambda i: (-scores[i.id], i.id))
+    above = above[: vet.max_items]
+    taken = {i.id for i in above}
+    peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
+    peers.sort(key=lambda i: (i.published, i.id))
+    peers = peers[: getattr(vet, "peer_items", 0)]
+    taken |= {i.id for i in peers}
+    below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
+    below.sort(key=lambda i: i.id)
+    rng = random.Random(f"vet:{run_id}")
+    explore = rng.sample(below, min(vet.explore_items, len(below)))
+    return (
+        [(i, scores[i.id], "threshold") for i in above]
+        + [(i, scores[i.id], "peer") for i in peers]
+        + [(i, scores[i.id], "exploration") for i in explore]
+    )
+
+
+def run_vetting(
+    library: Library,
+    vet: VetJudge,
+    triage: TriageJudge,
+    interests: InterestModel,
+    run_id: str,
+) -> dict[str, Any]:
+    """Escalate, and write down every escalation and what came of it."""
+    out: dict[str, Any] = {"judged": 0, "skipped": 0, "usd": 0.0, "stopped": None, "verdicts": {}}
+    fp = interests.fingerprint()
+    before = vet.ledger.job_spent
+    streak = 0
+    for item, from_score, reason in select_for_vetting(library, vet, triage, interests, run_id):
+        log: dict[str, Any] = {
+            "run_id": run_id,
+            "item_id": item.id,
+            "from_judge": triage.name,
+            "from_version": f"{triage.version}+{fp}",
+            "from_score": from_score,
+            "to_judge": vet.name,
+            "to_version": f"{vet.version}+{fp}",
+            "reason": reason,
+        }
+        try:
+            j = vet.judge(item, interests)
+        except BudgetExceeded as exc:
+            library.add_escalation(**log, outcome="refused_budget")
+            out["stopped"] = f"budget: {exc}"
+            break
+        except JudgeError as exc:
+            library.add_escalation(**log, outcome="error")
+            out["skipped"] += 1
+            streak += 1
+            if streak >= MAX_CONSECUTIVE_ERRORS:
+                out["stopped"] = f"{streak} failures in a row, last: {exc}"
+                break
+            continue
+        streak = 0
+        j.payload["escalated_for"] = reason
+        library.add_judgement(j, run_id)
+        verdict = str(j.payload["verdict"])
+        library.add_escalation(
+            **log, outcome="judged", to_score=j.score, verdict=verdict, usd=j.cost_usd
+        )
+        out["judged"] += 1
+        out["verdicts"][verdict] = out["verdicts"].get(verdict, 0) + 1
+    out["usd"] = round(vet.ledger.job_spent - before, 6)
+    return out
+
+
+def run_scout(
+    library: Library,
+    sources: list[Source],
+    judges: list[Judge],
+    interests: InterestModel,
+    *,
+    now: datetime | None = None,
+    lookback: timedelta = DEFAULT_LOOKBACK,
+    triage: TriageJudge | None = None,
+    vet: VetJudge | None = None,
+) -> dict[str, Any]:
+    config = {
+        "sources": {s.name: s.version for s in sources},
+        "judges": {j.name: j.version for j in judges},
+        "interests": interests.fingerprint(),
+        "interests_placeholder": interests.placeholder,
+        "triage": triage.version if triage else None,
+        "vet": vet.version if vet else None,
+    }
+    run_id = library.start_run("scout", config)
+    if triage is not None:
+        triage.ledger.run_id = run_id  # costs are attributed to this run
+    if vet is not None:
+        vet.ledger.run_id = run_id
+    try:
+        graph = build_graph(
+            library,
+            sources,
+            judges,
+            interests,
+            run_id,
+            now=now,
+            lookback=lookback,
+            triage=triage,
+            vet=vet,
+        )
+        state: ScoutState = graph.invoke({})
+    except Exception as exc:
+        library.finish_run(run_id, "failed", {"error": f"{type(exc).__name__}: {exc}"})
+        raise
+    summary: dict[str, Any] = {
+        "run_id": run_id,
+        "counts": state.get("counts", {}),
+        "errors": state.get("errors", {}),
+        "notes": state.get("notes", {}),
+        "judged": state.get("judged", 0),
+        "triage": state.get("triage"),
+        "vet": state.get("vet"),
+    }
+    status = "ok" if not summary["errors"] else "partial"
+    library.finish_run(run_id, status, summary)
+    return summary | {"status": status}

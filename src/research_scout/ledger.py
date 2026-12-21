@@ -1,0 +1,168 @@
+"""Cost ledger with hard stops checked *before* each paid call.
+
+Rule: a call may start only if its worst-case cost fits under every remaining cap (job, ET day,
+ET month). Worst case = estimated input tokens + max_tokens priced as output. After the call the
+actual cost is recorded in the library. A refused call raises BudgetExceeded; callers stop paid
+work for that run and fall back to free components. Nothing here can raise a cap.
+
+Prices are Anthropic first-party list prices in USD per million tokens (input, output), as of
+2026-12-18. Vertex AI prices its Claude models separately; re-check before the GCP step.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from .caps import Caps
+from .library import Library
+
+ET = ZoneInfo("America/New_York")
+
+PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-opus-5-5": (4.00, 20.00),
+}
+
+# Gemini on Vertex AI in the avatar's own project, for private lanes without a Claude key
+# (timesaver.py). Same figures as phone.GEMINI_PRICES_PER_MTOK (a test keeps them equal);
+# "vertex/" keeps them apart from any model a gateway lists, whose prices are learned.
+VERTEX_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "vertex/gemini-3.1-flash-lite": (0.25, 1.50),
+    "vertex/gemini-2.5-flash-lite": (0.10, 0.40),
+    "vertex/gemini-2.5-flash": (0.30, 2.50),
+}
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+def is_free(model: str) -> bool:
+    """An OpenRouter free variant: served at no charge, and the only kind arena.py will call."""
+    return model.startswith("openrouter/") and model.endswith(":free")
+
+
+# Prices read from a provider's own list and checked before being trusted (gateway.py). They
+# live in the library; a Ledger loads them when it is made. A model in neither table has no
+# price, and a call that cannot be priced is never authorised.
+LEARNED: dict[str, tuple[float, float]] = {}
+
+
+def learn_prices(prices: dict[str, tuple[float, float]]) -> None:
+    """Replace the learned prices. A pinned price is never overridden by a learned one."""
+    LEARNED.clear()
+    LEARNED.update({m: p for m, p in prices.items() if m not in PRICES_PER_MTOK})
+
+
+def list_price(model: str) -> tuple[float, float]:
+    """USD per million input and output tokens."""
+    if is_free(model):
+        return 0.0, 0.0
+    if model in PRICES_PER_MTOK:
+        return PRICES_PER_MTOK[model]
+    if model in VERTEX_PRICES_PER_MTOK:
+        return VERTEX_PRICES_PER_MTOK[model]
+    if model in LEARNED:
+        return LEARNED[model]
+    raise KeyError(f"no price for {model}; it is neither pinned nor learned from a provider")
+
+
+def price(model: str, input_tokens: int, output_tokens: int) -> float:
+    pin, pout = list_price(model)
+    return input_tokens / 1e6 * pin + output_tokens / 1e6 * pout
+
+
+def estimate_tokens(text: str) -> int:
+    """Deliberately pessimistic: about 3 characters per token (English is nearer 4)."""
+    return len(text) // 3 + 1
+
+
+def billable(usage: dict[str, Any] | None, prompt: str, max_tokens: int) -> tuple[int, int]:
+    """Input and output tokens to charge for one call. A provider or gateway that reports no
+    usage must not make the call free in the books, or the caps stop meaning anything: a
+    missing count is charged at what was authorised (the estimated prompt, the full output
+    allowance)."""
+    usage = usage or {}
+    tin = int(usage.get("input_tokens") or 0) or estimate_tokens(prompt)
+    tout = int(usage.get("output_tokens") or 0) or max_tokens
+    return tin, tout
+
+
+def money(usd: float) -> str:
+    """Dollars for a person to read. Amounts under a cent keep four places: one cheap call
+    costs a fraction of a cent, and "$0.00" would read as nothing recorded."""
+    if usd <= 0:
+        return "$0.00"
+    return f"${usd:.4f}" if usd < 0.01 else f"${usd:.2f}"
+
+
+def _et_bounds(now: datetime) -> tuple[datetime, datetime]:
+    """Start of the current ET day and ET month, as aware datetimes."""
+    local = now.astimezone(ET)
+    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day, day.replace(day=1)
+
+
+@dataclass
+class Ledger:
+    library: Library
+    caps: Caps
+    run_id: str
+    now: datetime = field(default_factory=lambda: datetime.now(UTC))
+    job_spent: float = 0.0
+
+    def __post_init__(self) -> None:
+        learn_prices(self.library.model_prices())
+
+    def _spent(self) -> tuple[float, float]:
+        day, month = _et_bounds(self.now)
+        end = self.now + timedelta(days=1)
+        return self.library.spent_between(day, end), self.library.spent_between(month, end)
+
+    def headroom(self) -> float:
+        day, month = self._spent()
+        return min(
+            self.caps.usd_per_job - self.job_spent,
+            self.caps.usd_per_day - day,
+            self.caps.usd_per_month - month,
+        )
+
+    def authorize(self, model: str, prompt: str, max_tokens: int) -> float:
+        """Return the worst-case cost, or raise BudgetExceeded if it does not fit."""
+        return self.authorize_tokens(model, estimate_tokens(prompt), max_tokens)
+
+    def authorize_tokens(self, model: str, input_tokens: int, max_tokens: int) -> float:
+        """Like `authorize`, for a caller that counts its own input (images are not text)."""
+        worst = price(model, input_tokens, max_tokens)
+        room = self.headroom()
+        if worst > room:
+            raise BudgetExceeded(
+                f"{model}: worst case ${worst:.4f} exceeds remaining headroom ${room:.4f}"
+            )
+        return worst
+
+    def record(
+        self,
+        *,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        purpose: str,
+        item_id: str | None = None,
+    ) -> float:
+        usd = price(model, input_tokens, output_tokens)
+        self.job_spent += usd
+        self.library.record_cost(
+            run_id=self.run_id,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            usd=usd,
+            purpose=purpose,
+            item_id=item_id,
+        )
+        return usd

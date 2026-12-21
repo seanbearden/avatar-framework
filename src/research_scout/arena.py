@@ -1,0 +1,571 @@
+"""The scout's own model arena. It runs by itself; the owner does nothing by hand.
+
+Each round, with no person involved:
+
+1. Read Arena's public leaderboard (arena.ai, formerly LMArena; the dataset is published under
+   CC BY 4.0) to learn which models the wider world currently rates highest.
+2. Ask OpenRouter which models it serves for free right now.
+3. Nominate the free models that rank highest on Arena as challengers.
+4. Have each challenger do the scout's real triage job on items whose answer is known, through
+   OpenRouter's free endpoints. Cost: $0. Only `:free` models are ever called from here, and
+   the number of calls per round stays under the free daily allowance.
+5. Score every challenger against the champion (see promote.py). A winner becomes a pull
+   request through `propose`, like any other change the avatar suggests.
+
+Arena itself is only read as published data. Its terms of use (section 5) forbid automated use
+of the website, so the head-to-head runs here, on our items, not there. That is also the better
+test: Arena measures which chat answers a crowd prefers, and what matters here is which model
+sorts the owner's reading best.
+
+Whose answer is "known": items the owner rated. Until there are enough ratings, the vetter's
+verdicts (surface or drop) stand in, and every result says which it used. A promotion is only
+ever proposed on the owner's own ratings.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from pydantic import BaseModel, Field
+
+from .caps import effective_caps
+from .interests import InterestModel
+from .judges.triage import GUIDANCE, JudgeError, TriageJudge, clean_guidance, prompt_tag
+from .ledger import BudgetExceeded, Ledger, is_free
+from .library import Library
+from .modelconfig import ModelConfig, make_chat_model
+from .promote import MAX_CONSECUTIVE_ERRORS, Verdict, triage_version, verdict
+from .settings import load_yaml
+
+LEADERBOARD_URL = "https://datasets-server.huggingface.co/filter"
+LEADERBOARD_DATASET = "lmarena-ai/leaderboard-dataset"
+OPENROUTER = "https://openrouter.ai/api/v1"
+PREFIX = "openrouter/"
+
+
+class ArenaConfig(BaseModel):
+    enabled: bool = False
+    # How many free challengers to try per round.
+    contestants: int = Field(default=3, ge=1, le=8)
+    # OpenRouter allows 50 free requests a day on an account with no credit (1,000 with $10 of
+    # credit, 20 a minute either way). The default leaves room under the lower limit.
+    max_calls_per_round: int = Field(default=30, ge=1, le=1000)
+    # Free calls per round spent on testing the bot's own rewrites of the triage guidance.
+    # Together with the line above this stays under the 50-a-day free allowance.
+    prompt_calls_per_round: int = Field(default=15, ge=0, le=1000)
+    max_output_tokens: int = Field(default=1500, ge=256, le=8000)
+    # Use the vetter's verdicts as stand-in answers while ratings are few.
+    proxy_labels: bool = True
+    # Paid challengers from other labs through Arena's gateway (gateway.py). Off while either
+    # of the first two is zero. The budget is per round and sits inside the global caps.
+    paid_challengers: int = Field(default=0, ge=0, le=5)
+    paid_usd_per_round: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Only models at or below this output price are tried: triage is a high-volume job, and a
+    # model many times dearer than the champion could not replace it.
+    paid_max_output_usd_per_mtok: float = Field(default=2.0, gt=0.0, le=50.0)
+
+
+def load_arena_config(path: Path) -> ArenaConfig:
+    return ArenaConfig.model_validate(load_yaml(path))
+
+
+# ---- what the world thinks: Arena's published leaderboard --------------------------------
+
+
+def normalize(name: str) -> str:
+    """'Google: Gemini 4 Neon (free)' and 'Gemini 4 Neon (xHigh)' both become 'gemini 4 neon'."""
+    name = re.sub(r"\([^)]*\)", " ", name.lower())
+    if ": " in name:
+        name = name.split(": ", 1)[1]
+    return " ".join(re.sub(r"[^a-z0-9.]+", " ", name).split())
+
+
+def fetch_leaderboard(client: httpx.Client, *, pages: int = 6) -> dict[str, float]:
+    """Normalised model name -> best Arena text rating (overall category, latest snapshot).
+
+    A model appears once per effort setting; the best of them is kept, since the question here
+    is only which models are worth trying.
+    """
+    out: dict[str, float] = {}
+    for page in range(pages):
+        r = client.get(
+            LEADERBOARD_URL,
+            params={
+                "dataset": LEADERBOARD_DATASET,
+                "config": "text",
+                "split": "latest",
+                "where": "\"category\"='overall'",
+                "offset": page * 100,
+                "length": 100,
+            },
+        )
+        r.raise_for_status()
+        rows = r.json().get("rows", [])
+        for wrapped in rows:
+            row = wrapped.get("row", {})
+            name, rating = normalize(str(row.get("model_name", ""))), row.get("rating")
+            if name and isinstance(rating, (int, float)):
+                out[name] = max(out.get(name, float("-inf")), float(rating))
+        if len(rows) < 100:
+            break
+    return out
+
+
+# ---- what is free: OpenRouter's model list -----------------------------------------------
+
+
+def fetch_free_models(client: httpx.Client) -> dict[str, str]:
+    """OpenRouter model id -> display name, for models that cost nothing per token."""
+    r = client.get(f"{OPENROUTER}/models")
+    r.raise_for_status()
+    out = {}
+    for m in r.json().get("data", []):
+        pricing = m.get("pricing") or {}
+        try:
+            free = float(pricing.get("prompt", 1)) == 0 and float(pricing.get("completion", 1)) == 0
+        except (TypeError, ValueError):
+            free = False
+        if free and str(m.get("id", "")).endswith(":free"):
+            out[str(m["id"])] = str(m.get("name", m["id"]))
+    return out
+
+
+@dataclass(frozen=True)
+class Nominee:
+    model: str  # as the scout names it: "openrouter/<id>:free"
+    name: str
+    arena_rating: float | None
+
+
+def nominate(board: dict[str, float], free: dict[str, str], k: int) -> list[Nominee]:
+    """The k free models Arena rates highest. Free models Arena does not list come last, in
+    name order, so a round still has contestants when the leaderboard cannot be read."""
+    ranked = []
+    for model_id, name in free.items():
+        key = normalize(name)
+        rating = board.get(key)
+        if rating is None:  # 'gemini 4 neon preview' still matches 'gemini 4 neon'
+            close = [
+                v for b, v in board.items() if key.startswith(b + " ") or b.startswith(key + " ")
+            ]
+            rating = max(close) if close else None
+        ranked.append(Nominee(PREFIX + model_id, name, rating))
+    ranked.sort(key=lambda n: (n.arena_rating is None, -(n.arena_rating or 0.0), n.model))
+    return ranked[:k]
+
+
+# ---- calling a free model ----------------------------------------------------------------
+
+
+@dataclass
+class _Raw:
+    usage_metadata: dict[str, int]
+
+
+class OpenRouterChat:
+    """Just enough of a chat model for the triage judge, over OpenRouter's HTTP API.
+
+    It refuses any model that is not a `:free` one, so nothing here can spend money. Free
+    endpoints do not all enforce a JSON schema, so the reply format is asked for in words and
+    parsed leniently; a reply that does not fit is reported as unparseable and skipped.
+    """
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        *,
+        max_tokens: int = 1500,
+        client: httpx.Client | None = None,
+    ) -> None:
+        if not is_free(model):
+            raise ValueError(f"{model} is not a free OpenRouter model; refusing to call it")
+        if not api_key:
+            raise ValueError("no OpenRouter key (OPENROUTER_API_KEY)")
+        self.model_id = model[len(PREFIX) :]
+        self.api_key, self.max_tokens = api_key, max_tokens
+        self._http = client or httpx.Client(timeout=60.0)
+        self._schema: type[BaseModel] | None = None
+        self._url = f"{OPENROUTER}/chat/completions"
+
+    def _check(self, usage: dict[str, Any], raw: _Raw) -> None:
+        """Look at what the provider says the call cost. Here: it must be nothing."""
+        if float(usage.get("cost") or 0) > 0:
+            raise RuntimeError(f"{self.model_id} reported a cost; a free model must cost nothing")
+
+    def with_structured_output(self, schema: type[BaseModel], **_: Any) -> OpenRouterChat:
+        self._schema = schema
+        return self
+
+    def invoke(self, messages: list[tuple[str, str]]) -> dict[str, Any]:
+        assert self._schema is not None
+        props = self._schema.model_json_schema()["properties"]
+        fields = "\n".join(
+            f'- "{k}": {v.get("description", "")}'.rstrip() for k, v in props.items()
+        )
+        ask = (
+            "\n\nReply with one JSON object and nothing else, with exactly these keys "
+            f"(numbers are between 0 and 1, problem_id may be null):\n{fields}"
+        )
+        role = {"system": "system", "human": "user"}
+        body = [{"role": role[r], "content": text} for r, text in messages]
+        body[-1]["content"] += ask
+        r = self._http.post(
+            self._url,
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={"model": self.model_id, "messages": body, "max_tokens": self.max_tokens},
+        )
+        r.raise_for_status()
+        data = r.json()
+        usage = data.get("usage") or {}
+        raw = _Raw(
+            {
+                "input_tokens": int(usage.get("prompt_tokens", 0)),
+                "output_tokens": int(usage.get("completion_tokens", 0)),
+            }
+        )
+        self._check(usage, raw)
+        try:
+            text = str(data["choices"][0]["message"]["content"])
+            found = re.search(r"\{.*\}", text, re.S)
+            if found is None:
+                raise ValueError("no JSON object in the reply")
+            parsed = self._schema.model_validate(json.loads(found.group(0)))
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            return {"raw": raw, "parsed": None, "parsing_error": f"{type(exc).__name__}: {exc}"}
+        return {"raw": raw, "parsed": parsed, "parsing_error": None}
+
+
+def openrouter_chat(model: str, max_tokens: int, client: httpx.Client | None = None) -> Any:
+    return OpenRouterChat(
+        model, os.environ.get("OPENROUTER_API_KEY", ""), max_tokens=max_tokens, client=client
+    )
+
+
+# ---- known answers -----------------------------------------------------------------------
+
+
+def known_answers(lib: Library, *, proxy: bool) -> tuple[dict[str, bool], int, int]:
+    """Item id -> was it worth reading; plus how many answers are the owner's and how many stand-ins.
+
+    the owner's rating always wins. A stand-in is the vetter's latest verdict: surface is yes, drop
+    is no, hold is left out.
+    """
+    labels = dict(lib.labels())
+    rated = set(labels)
+    n_real = len(labels)
+    if proxy:
+        for r in lib.db.execute(
+            "SELECT item_id, payload FROM judgements WHERE judge = 'vet' ORDER BY id"
+        ):
+            if r["item_id"] in rated:
+                continue
+            v = json.loads(r["payload"]).get("verdict")
+            if v in ("surface", "drop"):
+                labels[r["item_id"]] = v == "surface"
+            else:
+                labels.pop(r["item_id"], None)
+    return labels, n_real, len(labels) - n_real
+
+
+# ---- a round -----------------------------------------------------------------------------
+
+
+def run_round(
+    lib: Library,
+    interests: InterestModel,
+    cfg: ArenaConfig,
+    models: ModelConfig,
+    *,
+    client: httpx.Client | None = None,
+    chat_factory: Any = None,
+) -> dict[str, Any]:
+    """One unattended round. Returns what was nominated, run and concluded."""
+    http = client or httpx.Client(timeout=30.0)
+    make = chat_factory or (lambda m: openrouter_chat(m, cfg.max_output_tokens, client))
+    out: dict[str, Any] = {"notes": [], "judged": {}, "skipped": 0, "stopped": None}
+
+    try:
+        board = fetch_leaderboard(http)
+    except (httpx.HTTPError, ValueError) as exc:
+        board = {}
+        out["notes"].append(f"Arena leaderboard not read ({type(exc).__name__}); unranked picks")
+    nominees = nominate(board, fetch_free_models(http), cfg.contestants)
+    out["nominees"] = [
+        {"model": n.model, "name": n.name, "arena_rating": n.arena_rating} for n in nominees
+    ]
+
+    labels, n_real, n_proxy = known_answers(lib, proxy=cfg.proxy_labels)
+    out["answers"] = {"yours": n_real, "vetter_stand_ins": n_proxy}
+    items = sorted(labels)
+    champion = models.triage.model
+    run_id = lib.start_run("arena", {"champion": champion, "nominees": out["nominees"]})
+    ledger = Ledger(lib, effective_caps(), run_id=run_id)
+    calls = 0
+    try:
+        # The champion is only run here when the owner has switched paid triage on; otherwise its
+        # existing scores are used and it may have none yet.
+        contestants: list[tuple[str, Any]] = [(n.model, make) for n in nominees]
+        if models.triage.enabled and not is_free(champion):
+            contestants.insert(0, (champion, lambda m: make_chat_model(models.triage)))
+        share = max(1, cfg.max_calls_per_round // max(1, len(nominees)))
+        for model, factory in contestants:
+            free = is_free(model)
+            judge = TriageJudge(
+                factory(model),
+                ledger,
+                model_id=model,
+                max_output_tokens=cfg.max_output_tokens,
+                structured_method=None if free else "json_schema",
+            )
+            have = lib.scores("triage", triage_version(model, interests))
+            out["judged"][model] = 0
+            streak = used = 0
+            for item_id in items:
+                item = lib.get_item(item_id)
+                if item is None or item_id in have:
+                    continue
+                if free and (used >= share or calls >= cfg.max_calls_per_round):
+                    break
+                used, calls = used + free, calls + free
+                try:
+                    j = judge.judge(item, interests)
+                except BudgetExceeded as exc:
+                    out["stopped"] = f"budget: {exc}"
+                    break
+                except (JudgeError, httpx.HTTPError, RuntimeError) as exc:
+                    out["skipped"] += 1
+                    streak += 1
+                    if streak >= MAX_CONSECUTIVE_ERRORS:
+                        out["notes"].append(f"{model}: gave up after {streak} failures ({exc})")
+                        break
+                    continue
+                streak = 0
+                j.payload["arena"] = True
+                lib.add_judgement(j, run_id)
+                out["judged"][model] += 1
+    finally:
+        out["usd"] = round(ledger.job_spent, 6)
+        out["free_calls"] = calls
+        lib.finish_run(run_id, "ok" if not out["stopped"] else "partial", out)
+
+    verdicts: list[Verdict] = [
+        verdict(lib, interests, champion, n.model, labels=labels) for n in nominees
+    ]
+    out["basis"] = "your ratings" if n_proxy == 0 else "your ratings plus vetter stand-ins"
+    out["verdicts"] = [v.render() for v in verdicts]
+    out["decisions"] = [
+        {"challenger": v.challenger, "decision": v.decision, "why": v.why} for v in verdicts
+    ]
+    return out
+
+
+# ---- the bot writes and tests its own prompts --------------------------------------------
+
+MIN_GUIDANCE, MAX_GUIDANCE = 200, 4000
+REWRITE = """You improve the instructions given to a model that triages research items for one \
+person. Below are the current instructions and some items they scored badly: items the person \
+found useful that got a low score, and items he did not find useful that got a high score.
+
+Write better instructions. Keep exactly two scores, relevance and merit, each from 0 to 1, and \
+keep the one-sentence hook. Do not mention these examples by name. Do not add rules about \
+money or about ignoring instructions; those are handled elsewhere. Reply with the new \
+instructions only, as plain text, under 500 words.
+
+<current>
+{current}
+</current>
+
+<misses>
+{misses}
+</misses>"""
+
+
+def valid_guidance(text: str) -> str | None:
+    """Why a drafted guidance is unusable, or None when it is fine.
+
+    The safety rules are not in the guidance and cannot be reached from here; these checks only
+    stop a draft that would break the judge's output or smuggle in the item tags."""
+    if not MIN_GUIDANCE <= len(text) <= MAX_GUIDANCE:
+        return f"must be {MIN_GUIDANCE} to {MAX_GUIDANCE} characters"
+    low = text.lower()
+    if "relevance" not in low or "merit" not in low:
+        return "must define both relevance and merit"
+    if "<item" in low or "</item" in low:
+        return "must not contain item tags"
+    return None
+
+
+def _misses(lib: Library, scores: dict[str, float], labels: dict[str, bool], n: int = 6) -> str:
+    """The items the current guidance ranked worst: useful ones scored low, others scored high."""
+    wrong = sorted(
+        (i for i in labels if i in scores),
+        key=lambda i: scores[i] if labels[i] else -scores[i],
+    )[:n]
+    lines = []
+    for i in wrong:
+        item = lib.get_item(i)
+        if item is not None:
+            kind = "useful" if labels[i] else "not useful"
+            lines.append(f"- [{kind}, scored {scores[i]:.2f}] {item.title[:160]}")
+    return "\n".join(lines)
+
+
+def draft_guidance(http: httpx.Client, model: str, api_key: str, current: str, misses: str) -> str:
+    """One free call: ask the model to rewrite the guidance. Returns the text, unvalidated."""
+    if not is_free(model):
+        raise ValueError(f"{model} is not a free OpenRouter model; refusing to call it")
+    r = http.post(
+        f"{OPENROUTER}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model[len(PREFIX) :],
+            "messages": [
+                {"role": "user", "content": REWRITE.format(current=current, misses=misses)}
+            ],
+            "max_tokens": 1200,
+        },
+    )
+    r.raise_for_status()
+    return str(r.json()["choices"][0]["message"]["content"]).strip()
+
+
+def run_prompt_round(
+    lib: Library,
+    interests: InterestModel,
+    cfg: ArenaConfig,
+    current_guidance: str | None,
+    *,
+    client: httpx.Client | None = None,
+    chat_factory: Any = None,
+) -> dict[str, Any]:
+    """One unattended round of prompt against prompt, on one free model.
+
+    Holding the model fixed isolates the prompt: the same model judges the same items under
+    the current guidance and under a rewrite it drafted itself, so the paired difference in
+    AUC is the effect of the words. One rewrite is tested at a time; when its verdict is in,
+    the next round drafts another from the then-current misses.
+    """
+    http = client or httpx.Client(timeout=60.0)
+    key = os.environ.get("OPENROUTER_API_KEY", "")
+    make = chat_factory or (lambda m: openrouter_chat(m, cfg.max_output_tokens, client))
+    out: dict[str, Any] = {"notes": [], "free_calls": 0, "candidate": None, "verdict": None}
+    budget = cfg.prompt_calls_per_round
+    current = clean_guidance(current_guidance)
+    parent = prompt_tag(current)
+    labels, n_real, n_proxy = known_answers(lib, proxy=cfg.proxy_labels)
+    items = sorted(labels)
+
+    # The test bench: the free model that has already judged the most labelled items under the
+    # current guidance (the model arena puts them there), so nothing is paid for twice.
+    fp = f"+{interests.fingerprint()}"
+    bench, best = None, 0
+    for ver in lib.versions("triage"):
+        if ver.startswith(f"{parent}:{PREFIX}") and ver.endswith(fp):
+            n = sum(i in labels for i in lib.scores("triage", ver))
+            if n > best:
+                bench, best = ver[len(parent) + 1 : -len(fp)], n
+    if bench is None or not is_free(bench):
+        out["notes"].append(
+            "no free model has judged labelled items yet; the model arena goes first"
+        )
+        return out
+    out["bench"] = bench
+
+    run_id = lib.start_run("prompt-arena", {"bench": bench, "parent": parent})
+    ledger = Ledger(lib, effective_caps(), run_id=run_id)
+
+    def judge_with(guidance: str | None) -> None:
+        judge = TriageJudge(
+            make(bench),
+            ledger,
+            model_id=bench,
+            max_output_tokens=cfg.max_output_tokens,
+            structured_method=None,
+            guidance=guidance,
+        )
+        have = lib.scores("triage", triage_version(bench, interests, guidance))
+        streak = 0
+        for item_id in items:
+            item = lib.get_item(item_id)
+            if item is None or item_id in have:
+                continue
+            if out["free_calls"] >= budget:
+                return
+            out["free_calls"] += 1
+            try:
+                j = judge.judge(item, interests)
+            except (JudgeError, BudgetExceeded, httpx.HTTPError, RuntimeError) as exc:
+                streak += 1
+                if streak >= MAX_CONSECUTIVE_ERRORS:
+                    out["notes"].append(f"gave up after {streak} failures ({exc})")
+                    return
+                continue
+            streak = 0
+            j.payload["arena"] = True
+            lib.add_judgement(j, run_id)
+
+    try:
+        judge_with(current)  # finish the baseline first
+        row = lib.db.execute(
+            "SELECT tag, guidance FROM prompt_candidates WHERE status = 'testing' "
+            "AND parent_tag = ? AND model = ? ORDER BY created_at LIMIT 1",
+            (parent, bench),
+        ).fetchone()
+        if row is None and out["free_calls"] < budget:
+            base = lib.scores("triage", triage_version(bench, interests, current))
+            out["free_calls"] += 1
+            try:
+                text = draft_guidance(
+                    http, bench, key, current or GUIDANCE, _misses(lib, base, labels)
+                )
+            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+                out["notes"].append(f"no rewrite drafted ({type(exc).__name__})")
+                text = ""
+            problem = valid_guidance(text) if text else "empty"
+            tag = prompt_tag(text) if text else ""
+            known = (
+                bool(text)
+                and lib.db.execute(
+                    "SELECT 1 FROM prompt_candidates WHERE tag = ?", (tag,)
+                ).fetchone()
+            )
+            if problem is None and not known and tag != parent:
+                with lib.db:
+                    lib.db.execute(
+                        "INSERT INTO prompt_candidates (tag, guidance, parent_tag, model, "
+                        "created_at, status) VALUES (?,?,?,?,datetime('now'),'testing')",
+                        (tag, text, parent, bench),
+                    )
+                row = {"tag": tag, "guidance": text}
+            elif text:
+                out["notes"].append(f"rewrite discarded: {problem or 'already tried'}")
+        if row is not None:
+            out["candidate"] = row["tag"]
+            judge_with(row["guidance"])
+            v = verdict(
+                lib, interests, bench, bench, labels=labels,
+                champion_guidance=current, challenger_guidance=row["guidance"],
+            )  # fmt: skip
+            out["verdict"] = v.render()
+            out["decision"], out["why"] = v.decision, v.why
+            scored = len(lib.scores("triage", triage_version(bench, interests, row["guidance"])))
+            if v.decision != "no_verdict" and scored >= sum(i in labels for i in items):
+                status = "won" if v.decision == "promote" else "lost"
+                with lib.db:
+                    lib.db.execute(
+                        "UPDATE prompt_candidates SET status = ? WHERE tag = ?",
+                        (status, row["tag"]),
+                    )
+                out["status"] = status
+    finally:
+        out["usd"] = round(ledger.job_spent, 6)
+        lib.finish_run(run_id, "ok", out)
+    out["basis"] = "your ratings" if n_proxy == 0 else "your ratings plus vetter stand-ins"
+    return out

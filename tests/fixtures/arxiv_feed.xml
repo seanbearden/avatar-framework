@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <title>ArXiv Query</title>
+  <entry>
+    <id>http://arxiv.org/abs/2612.01234v2</id>
+    <updated>2026-12-16T10:00:00Z</updated>
+    <published>2026-12-15T18:00:00Z</published>
+    <title>Memory Consolidation for
+      Long-Running Agents</title>
+    <summary>  We study agent memory and continual learning
+      over months of deployment. </summary>
+    <author><name>A. Author</name></author>
+    <author><name>B. Author</name></author>
+    <arxiv:primary_category term="cs.AI"/>
+    <category term="cs.AI"/>
+    <category term="cs.LG"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2612.05678v1</id>
+    <updated>2026-12-10T10:00:00Z</updated>
+    <published>2026-12-10T10:00:00Z</published>
+    <title>A Note on Vertex Colourings</title>
+    <summary>Nothing to do with the interest model.</summary>
+    <author><name>C. Author</name></author>
+    <category term="math.CO"/>
+  </entry>
+</feed>

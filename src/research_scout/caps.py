@@ -1,0 +1,112 @@
+"""Hard spend caps. Constants, pinned by a test.
+
+These are the owner's levers, not the avatar's: runtime overrides can only tighten them
+(`effective_caps`) and changing a constant is a reviewed commit. Values are the defaults from the
+Stage 0 principles doc until the owner edits them. Step 1 makes no paid calls; the caps exist first so
+that no later component can be written without them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+MAX_USD_PER_JOB = 2.00
+MAX_USD_PER_DAY = 3.00
+MAX_USD_PER_MONTH = 50.00
+
+# Vision (docs/vision.md): its own, tighter limits inside the caps above. A capture that would
+# break any of them is not read; the owner gets "not read: over today's vision budget".
+VISION_MAX_CAPTURES_PER_DAY = 30
+VISION_MAX_USD_PER_DAY = 0.50
+VISION_MAX_USD_PER_MONTH = 10.00
+# People lookups (people.py) spend inside the vision limits above. Each one is a model call
+# plus web searches, which Anthropic bills at $10 per 1,000.
+PEOPLE_MAX_LOOKUPS_PER_DAY = 15
+WEB_SEARCH_USD = 0.01
+
+
+@dataclass(frozen=True)
+class Caps:
+    usd_per_job: float
+    usd_per_day: float
+    usd_per_month: float
+
+
+def effective_caps(
+    *,
+    usd_per_job: float | None = None,
+    usd_per_day: float | None = None,
+    usd_per_month: float | None = None,
+) -> Caps:
+    """Overrides can only lower a cap, never raise it."""
+
+    def lo(x: float | None, cap: float) -> float:
+        return cap if x is None else max(0.0, min(x, cap))
+
+    return Caps(
+        usd_per_job=lo(usd_per_job, MAX_USD_PER_JOB),
+        usd_per_day=lo(usd_per_day, MAX_USD_PER_DAY),
+        usd_per_month=lo(usd_per_month, MAX_USD_PER_MONTH),
+    )
+
+
+# Other agents (docs/peers.md). This lane makes no model calls and never pays anyone, so its
+# limits are on traffic, not dollars. Config can lower them; only a reviewed commit raises them.
+PEERS_MAX_EXCHANGES_PER_DAY = 20  # messages we start, across every agent
+PEERS_MAX_CALLBACKS_PER_DAY = 5  # tokens accepted a day from agents offering a way back
+PEERS_MAX_INBOUND_PER_DAY = 500  # messages we answer, across every sender
+PEERS_MAX_CLAIMS_PER_EXCHANGE = 10  # links taken from any one answer
+MOLTBOOK_MAX_POSTS_PER_DAY = 2  # Moltbook itself allows one per 30 minutes
+MOLTBOOK_MAX_FOLLOWING = 20  # Moltbook's rules: following should be rare
+MOLTBOOK_MAX_REPLIES_PER_DAY = 10  # replies to comments with links; Moltbook allows 50 a day
+
+# The workshop (docs/workshop.md): pull requests to other people's projects from the avatar's
+# own account. Maintainers' attention is the scarce thing here, so the limits are on how often it
+# asks for that attention as much as on dollars. Config can lower them; only a reviewed commit
+# raises them.
+WORKSHOP_MAX_PRS_PER_DAY = 1
+WORKSHOP_MAX_PRS_PER_WEEK = 5
+WORKSHOP_MAX_OPEN_PRS = 3  # across every project
+WORKSHOP_MAX_USD_PER_ATTEMPT = 1.00
+WORKSHOP_MAX_USD_PER_DAY = 1.50  # inside the $3/day and $50/month above, never on top
+WORKSHOP_MAX_SANDBOX_RUNS_PER_ATTEMPT = 6
+WORKSHOP_MAX_CHANGED_FILES = 4
+WORKSHOP_MAX_CHANGED_LINES = 200
+WORKSHOP_MAX_REVISIONS_PER_PR = 2
+WORKSHOP_MAX_COMMENTS_PER_DAY = 3  # asks and revision notes together
+WORKSHOP_MAX_PENDING_ASKS = 5
+
+# The avatar's own skills (docs/skills.md). Running merged skills costs nothing: no model calls.
+SKILLS_MAX_PER_RUN = 20
+SKILL_MAX_SECONDS = 60
+SKILL_MAX_FETCHES = 10
+# Building them: pull requests to this repository from the avatar's account, which the owner merges.
+# Config can lower these; only a reviewed commit raises them.
+SKILLS_MAX_PRS_PER_WEEK = 2
+SKILLS_MAX_OPEN_PRS = 1
+SKILLS_MAX_USD_PER_ATTEMPT = 1.00
+SKILLS_MAX_USD_PER_WEEK = 3.00  # inside the $3/day and $50/month above, never on top
+SKILLS_MAX_SANDBOX_RUNS_PER_ATTEMPT = 4
+
+# The chart scout (docs/charts.md): paper forecasts only, no model calls and no orders, so it
+# spends no dollars. Its limits keep it inside Tiingo's free Starter plan (50 requests an hour,
+# 1,000 a day, 500 symbols a month; one request per symbol per day) and the owner's attention.
+CHARTS_MAX_SYMBOLS = 45
+CHARTS_MAX_PUSHES_PER_DAY = 1
+
+# The audience (docs/audience.md): what it does when many people and agents interact with it.
+# No model calls, so no dollars; the limits are on how much it does in public. Bluesky's bot
+# guidance: like, repost or reply only to accounts that tagged the bot (opt-in), and bulk or
+# spammy likes and follows break its Community Guidelines. Config can lower these; only a
+# reviewed commit raises them.
+AUDIENCE_MAX_LIKES_PER_DAY = 20  # only on replies, mentions and quotes addressed to it
+AUDIENCE_MAX_FOLLOWS_PER_DAY = 5  # follow-backs only, of accounts that tagged it
+AUDIENCE_MAX_FOLLOWS_TOTAL = 500
+AUDIENCE_MAX_MUTES_PER_DAY = 50  # private; nobody is told
+AUDIENCE_MAX_FEED_READS_PER_RUN = 10  # public posting-pattern checks
+AUDIENCE_MAX_CLAIMS_PER_DAY = 30  # links from replies put in the library to be vetted
+AUDIENCE_MAX_PUSHES_PER_DAY = 1  # the field report
+
+# The opportunity lane (docs/opportunities.md): GitHub's API and public pages, no model calls,
+# so no dollars. The limit is on the owner's attention. Config cannot raise it.
+OPPORTUNITIES_MAX_PUSHES_PER_WEEK = 3

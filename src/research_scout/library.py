@@ -55,6 +55,23 @@ LEGACY = (
 NAME = re.compile(r"^(?:\d{4}|\d{8}T\d{4})_[a-z0-9_]+$")
 
 
+def on_trial(payload: str | dict[str, Any] | None) -> bool:
+    """Is this judgement a trial of another model or prompt (the arena, a challenger)?
+
+    Such a row carries `"arena": true` or `"challenge": true` in its payload. It is kept for
+    the comparison it was made for and decides nothing else."""
+    if not payload:
+        return False
+    if isinstance(payload, str):
+        if '"arena"' not in payload and '"challenge"' not in payload:
+            return False
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return False
+    return isinstance(payload, dict) and bool(payload.get("arena") or payload.get("challenge"))
+
+
 def load_migrations() -> list[tuple[str, str]]:
     """Every migration as (name, sql), in name order. One file each, in migrations/."""
     out: list[tuple[str, str]] = []
@@ -273,21 +290,33 @@ class Library:
         return out
 
     def latest_payload(self, judge: str, item_id: str) -> dict[str, Any]:
-        """What this judge last said about an item, whatever its version ({} if nothing)."""
-        row = self.db.execute(
-            "SELECT payload FROM judgements WHERE judge=? AND item_id=? ORDER BY id DESC LIMIT 1",
+        """What this judge last said about an item, whatever its version ({} if nothing).
+        A model on trial is not the judge (`on_trial`), so what it said is passed over."""
+        for row in self.db.execute(
+            "SELECT payload FROM judgements WHERE judge=? AND item_id=? ORDER BY id DESC",
             (judge, item_id),
-        ).fetchone()
-        if row is None:
-            return {}
-        data = json.loads(row["payload"])
-        return data if isinstance(data, dict) else {}
+        ):
+            if on_trial(row["payload"]):
+                continue
+            data = json.loads(row["payload"])
+            return data if isinstance(data, dict) else {}
+        return {}
 
     def latest_version(self, judge: str) -> str | None:
-        row = self.db.execute(
-            "SELECT judge_version FROM judgements WHERE judge=? ORDER BY id DESC LIMIT 1", (judge,)
-        ).fetchone()
-        return str(row[0]) if row else None
+        """The version this judge itself last judged under.
+
+        A model on trial writes its judgements under the same judge name and another version
+        (`on_trial`). Those rows are a test of the challenger, not the judge's word, so they
+        are passed over: otherwise the last trial of a run would become "the latest version",
+        and every view built on it (`top`, `judged_since`, so the digest, the drip and the
+        feed) would show only the few items the challenger was tried on."""
+        for r in self.db.execute(
+            "SELECT judge_version, payload FROM judgements WHERE judge=? ORDER BY id DESC",
+            (judge,),
+        ):
+            if not on_trial(r["payload"]):
+                return str(r["judge_version"])
+        return None
 
     def top(
         self,
@@ -621,5 +650,12 @@ class Library:
             },
             "feedback": {
                 r[0]: r[1] for r in q("SELECT kind, COUNT(*) FROM feedback GROUP BY kind")
+            },
+            # The quiet feed's cards and the held pile, by state.
+            "feed_cards": {
+                r[0]: r[1] for r in q("SELECT state, COUNT(*) FROM feed_cards GROUP BY state")
+            },
+            "held": {
+                r[0]: r[1] for r in q("SELECT state, COUNT(*) FROM held_items GROUP BY state")
             },
         }

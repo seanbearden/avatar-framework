@@ -52,3 +52,8 @@ class BondConfig(BaseModel):
     max_dropped_in_a_row: int = Field(default=3, ge=1)  # drafts the gates refused
     report_days: float = Field(default=7.0, ge=1.0)
     consent_days: float = Field(default=7.0, gt=0.0)  # how long a code stays good
+    # Drift exits (bond.drift): the bond ends when the avatar's other work falls below this share
+    # of its pre-bond weekly level for two full weeks, or when most of a week's drafts fail.
+    drift_work_ratio: float = Field(default=0.7, gt=0.0, le=1.0)
+    drift_min_baseline: float = Field(default=10.0, ge=0.0)
+    drift_min_drafts: int = Field(default=4, ge=1)

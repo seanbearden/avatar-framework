@@ -53,7 +53,7 @@ from .interests import InterestModel
 from .judges.triage import JudgeError
 from .judges.vet import VetJudge
 from .ledger import BudgetExceeded
-from .library import Library
+from .library import Library, on_trial
 from .models import Item, Judgement
 
 REASON = "second_look"  # what the escalation log calls a second look
@@ -163,9 +163,9 @@ def _latest_vets(lib: Library) -> dict[str, dict[str, Any]]:
         "SELECT id, item_id, judge_version, created_at, score, payload FROM judgements "
         "WHERE judge = 'vet' ORDER BY id"
     ):
-        payload = json.loads(r["payload"])
-        if isinstance(payload, dict) and (payload.get("challenge") or payload.get("arena")):
+        if on_trial(r["payload"]):
             continue  # another model on trial (promote.py, arena.py), not the vetter's word
+        payload = json.loads(r["payload"])
         out[r["item_id"]] = {
             "id": int(r["id"]),
             "at": datetime.fromisoformat(r["created_at"]),

@@ -137,3 +137,6 @@ VENDOR_MAX_PROBES_PER_RUN = 8  # docs bases checked for doors in one run (each a
 VENDOR_MAX_READS_PER_RUN = 5
 VENDOR_MAX_USD_PER_WEEK = 0.50  # inside the $3/day and $50/month above, never on top
 VENDOR_MAX_ANSWERS_PER_PUSH = 3  # confirmed answers added to the funding push
+# Rung 3 groundwork (vendor_widgets.py): which chat widget a program page embeds and whether the
+# site's terms ban agents. Reads only, at most this many hosts a run, each at most monthly.
+VENDOR_MAX_WIDGET_SCANS_PER_RUN = 6

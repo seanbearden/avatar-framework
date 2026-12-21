@@ -14,6 +14,9 @@ Senses, by driver:
 - ble_count: how many distinct Bluetooth LE advertisers were heard in 10 s. Addresses are
   counted in memory and never sent or stored.
 - wifi_count: how many distinct Wi-Fi networks NetworkManager lists. Names are not sent.
+
+And one output, when its config has a `screen`: a 128x64 OLED showing the avatar's text
+(luma.oled), fetched every 30 s and turned a page at a time.
 """
 
 from __future__ import annotations
@@ -22,14 +25,18 @@ import hashlib
 import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 HOME = Path(__file__).resolve().parent
 UPDATE_SECONDS = 6 * 3600
 USER_AGENT = "avatar-pi-agent"
+SCREEN_SECONDS = 30  # between two fetches of the text to show
+PAGE_SECONDS = 6
 
 
 def load_config() -> dict[str, Any]:
@@ -144,8 +151,88 @@ def update(cfg: dict[str, Any]) -> bool:
     return True
 
 
+def pages(text: str, width: int, rows: int, measure: Callable[[str], float]) -> list[str]:
+    """The text wrapped to the screen, a page at a time. A word too long for a line is cut."""
+    lines: list[str] = []
+    line = ""
+    for word in text.split():
+        while measure(word) > width:
+            if line:
+                lines.append(line)
+                line = ""
+            n = max(1, next((i for i in range(len(word), 0, -1) if measure(word[:i]) <= width), 1))
+            lines.append(word[:n])
+            word = word[n:]
+        joined = f"{line} {word}".strip()
+        if measure(joined) <= width:
+            line = joined
+        else:
+            lines.append(line)
+            line = word
+    if line:
+        lines.append(line)
+    return ["\n".join(lines[i : i + rows]) for i in range(0, len(lines), rows)] or [""]
+
+
+def draw(device: Any, page: str, shift: int = 0) -> None:
+    from luma.core.render import canvas  # type: ignore[import-not-found]
+
+    with canvas(device) as d:
+        d.multiline_text((shift, 0), page, fill="white", font=screen_font(), spacing=2)
+
+
+def screen_font() -> Any:
+    from PIL import ImageFont
+
+    return ImageFont.load_default()
+
+
+def screen_loop(cfg: dict[str, Any], device: Any = None, rounds: int | None = None) -> None:
+    """Shows the avatar's text until the process ends. The last text stays up while the network
+    is down. The picture moves by a pixel now and then, so a still text does not burn in."""
+    if device is None:
+        from luma.core.interface.serial import i2c  # type: ignore[import-not-found]
+        from luma.oled.device import ssd1306  # type: ignore[import-not-found]
+
+        device = ssd1306(i2c(port=1, address=int(cfg["i2c"])))
+        device.contrast(80)
+    margin, height = 4, 12  # room for the shift; one line of the built-in font
+    font = screen_font()
+    text, n = "Hello. Connecting...", 0
+
+    def measure(words: str) -> float:
+        # In one-bit mode, as it is drawn: letters are wider there than in smooth text.
+        return float(font.getlength(words, "1"))
+
+    while rounds is None or n < rounds:
+        try:
+            text = _get(cfg["url"]).decode("ascii", "replace")
+        except Exception as exc:  # noqa: BLE001 - keep the last text and try again
+            print(f"screen text: {type(exc).__name__}: {exc}", file=sys.stderr)
+        shown = pages(text, device.width - margin, device.height // height, measure)
+        until = time.monotonic() + SCREEN_SECONDS
+        while True:
+            for page in shown:  # every page once, even when that takes longer than a fetch
+                draw(device, page, n % margin)
+                time.sleep(PAGE_SECONDS)
+            if time.monotonic() >= until:
+                break
+        n += 1
+
+
+def run_screen(cfg: dict[str, Any]) -> None:
+    while True:
+        try:
+            screen_loop(cfg)
+        except Exception as exc:  # noqa: BLE001 - a loose wire must not stop the sensors
+            print(f"screen: {type(exc).__name__}: {exc}", file=sys.stderr)
+        time.sleep(60)
+
+
 def main() -> int:
     cfg = load_config()
+    if cfg.get("screen"):
+        threading.Thread(target=run_screen, args=(cfg["screen"],), daemon=True).start()
     last_update = 0.0
     while True:
         if time.time() - last_update >= UPDATE_SECONDS:

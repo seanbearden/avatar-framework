@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .errtext import plain
 from .library import Library, on_trial
 
 DAY = timedelta(days=1)
@@ -143,6 +144,13 @@ def count_line(label: str, c: Counts) -> str:
 # ---- the delivery job's own account of its runs ------------------------------------------------
 
 
+def _said(value: object) -> str:
+    """A reason or an error as it is kept and shown: without any address (an address can be a
+    secret: errtext.py), on one line, and cut short. Used on the way into the account and again
+    on the way out, because the account is a file in a bucket and may hold anything."""
+    return plain(str(value), _TEXT)
+
+
 def report_of(result: dict[str, Any], now: datetime) -> dict[str, Any]:
     """One run of the delivery job, as it goes into its account: counts and reasons only.
     `result` is what the run returned (job.run_delivery_job), or {"error": ...} when it died."""
@@ -150,17 +158,17 @@ def report_of(result: dict[str, Any], now: datetime) -> dict[str, Any]:
     if result.get("enabled") is False:
         return out | {"enabled": False}
     if result.get("error"):
-        return out | {"error": str(result["error"])[:_TEXT]}
+        return out | {"error": _said(result["error"])}
     out["sent"] = len(result.get("sent") or [])
     out["failed"] = len(result.get("failed") or [])
     if result.get("why"):
-        out["why"] = str(result["why"])[:_TEXT]
+        out["why"] = _said(result["why"])
     feed = result.get("feed")
     if isinstance(feed, dict):
         out["feed"] = {"sent": int(feed.get("sent") or 0)}
         for key in ("why", "error"):
             if feed.get(key):
-                out["feed"][key] = str(feed[key])[:_TEXT]
+                out["feed"][key] = _said(feed[key])
     return out
 
 
@@ -296,17 +304,17 @@ def _run_line(now: datetime, at: datetime, r: dict[str, Any]) -> str:
     if r.get("enabled") is False:
         return f"  - {_ago(now, at)}: delivery is switched off"
     if r.get("error"):
-        return f"  - {_ago(now, at)}: failed: {r['error']}"
+        return f"  - {_ago(now, at)}: failed: {_said(r['error'])}"
     line = f"  - {_ago(now, at)}: sent {r.get('sent', 0)}, failed {r.get('failed', 0)}"
     if r.get("why"):
-        line += f" ({r['why']})"
+        line += f" ({_said(r['why'])})"
     feed = r.get("feed")
     if isinstance(feed, dict):
         line += f"; quiet feed: sent {feed.get('sent', 0)}"
         if feed.get("error"):
-            line += f", stopped by an error: {feed['error']}"
+            line += f", stopped by an error: {_said(feed['error'])}"
         elif feed.get("why"):
-            line += f" ({feed['why']})"
+            line += f" ({_said(feed['why'])})"
     return line
 
 

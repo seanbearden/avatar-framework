@@ -75,6 +75,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "mail": frozenset({"enabled"}),
     "guardian": frozenset({"enabled"}),
     "dev": frozenset({"enabled"}),
+    "ideas": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),
 }
 

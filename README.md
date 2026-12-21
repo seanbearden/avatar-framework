@@ -20,6 +20,8 @@ Pull requests here are read, but changes are made upstream and arrive in the nex
 - `tests/fixtures`
 - `tests/skills`
 - `tests/test_charts.py`
+- `tests/test_collector.py`
+- `tests/test_errtext.py`
 - `tests/test_legacy.py`
 - `tests/test_public_layer_gitleaks.py`
 

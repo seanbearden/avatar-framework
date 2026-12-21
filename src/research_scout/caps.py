@@ -105,6 +105,12 @@ SKILLS_MAX_USD_PER_ATTEMPT = 1.00
 SKILLS_MAX_USD_PER_WEEK = 3.00  # inside the $3/day and $50/month above, never on top
 SKILLS_MAX_SANDBOX_RUNS_PER_ATTEMPT = 4
 
+# Issues in its own repository for what it cannot build without the owner (docs/ideas.md). His
+# attention is the scarce thing, so the limits are on how many it files and how many may wait.
+IDEAS_MAX_PER_DAY = 3
+IDEAS_MAX_STUCK_PER_DAY = 2  # things that keep failing
+IDEAS_MAX_OPEN = 30  # no model call once this many wait for him
+
 # The chart scout (docs/charts.md): paper forecasts only, no model calls and no orders, so it
 # spends no dollars. Its limits keep it inside Tiingo's free Starter plan (50 requests an hour,
 # 1,000 a day, 500 symbols a month; one request per symbol per day) and the owner's attention.

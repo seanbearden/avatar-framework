@@ -116,7 +116,12 @@ class NtfyFeedback:
             params={"poll": "1", "since": since or "all"},
             headers=self._headers(),
         )
-        r.raise_for_status()
+        if not r.is_success:
+            # Not raise_for_status(): its message quotes the address, and the topic's name is
+            # in it. Whoever catches this may log what it says.
+            raise httpx.HTTPStatusError(
+                f"ntfy answered {r.status_code}", request=r.request, response=r
+            )
         out = []
         for raw in r.text.splitlines():
             if not raw.strip():

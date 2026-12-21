@@ -437,6 +437,23 @@ def refresh_prs(
     return out
 
 
+def _warn_expiry(lib: Library, expires: str, now: datetime, notify: Notify | None) -> None:
+    """One push when the token is two weeks from expiring, so the workshop never just stops."""
+    if expires == "never" or notify is None:
+        return
+    try:
+        # GitHub's header reads like "2027-03-01 12:00:00 UTC".
+        when = datetime.strptime(expires.replace(" UTC", ""), "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=UTC
+        )
+    except ValueError:
+        return
+    if when - now > timedelta(days=14) or lib.get_cursor("workshop_token_warned") == expires:
+        return
+    lib.set_cursor("workshop_token_warned", expires)
+    notify("Workshop token expiring", f"The avatar's GitHub token expires {expires}.")
+
+
 def run_workshop(
     lib: Library,
     cfg: WorkshopConfig,
@@ -455,6 +472,7 @@ def run_workshop(
     if not cfg.enabled:
         return {"enabled": False}
     result["token"] = gh.check_token()
+    _warn_expiry(lib, str(result["token"].get("expires", "never")), now, notify)
     result["refreshed"] = refresh_prs(lib, gh, now, cfg, notify)
 
     streak = closed_in_a_row(lib)

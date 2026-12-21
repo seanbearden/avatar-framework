@@ -33,7 +33,51 @@ class TokenRefused(RuntimeError):
     """The token is for the wrong account or can do more than the workshop needs."""
 
 
+class CallRefused(RuntimeError):
+    """A call outside the short list the workshop needs (docs/ai-security.md)."""
+
+
+# The token can do anything `public_repo` allows: write to any of the account's public
+# repositories, open pull requests and comments anywhere, star, follow, delete its own repos.
+# GitHub offers nothing narrower that can contribute to other people's projects (fine-grained
+# tokens cannot; see above), so the narrowing is done here, in code, on every call: reads, and
+# exactly these writes. Anything else is refused before the token leaves the process, whatever
+# a steered model or a bug asks for.
+_OWN_GIT = (
+    r"/repos/{me}/[\w.-]+/(?:git/(?:blobs|trees|commits|refs(?:/heads/[\w./-]+)?)|merge-upstream)"
+)
+_WRITES = (
+    ("POST", r"/repos/[\w.-]+/[\w.-]+/forks"),
+    ("POST", _OWN_GIT),
+    ("PATCH", r"/repos/{me}/[\w.-]+/git/refs/heads/[\w./-]+"),
+    ("POST", r"/repos/[\w.-]+/[\w.-]+/pulls"),
+    ("POST", r"/repos/[\w.-]+/[\w.-]+/issues/\d+/comments"),
+)
+
+
+def refused(method: str, url: str, login: str) -> str | None:
+    """Why the workshop may not make this call, or None."""
+    import re
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    if u.scheme != "https" or u.hostname != "api.github.com" or u.port not in (None, 443):
+        return f"the token only goes to api.github.com, not {u.hostname!r}"
+    if "%" in u.path or any(seg in (".", "..") for seg in u.path.split("/")):
+        return "encoded or dot path segments are refused"
+    method = method.upper()
+    if method in ("GET", "HEAD"):
+        return None
+    me = re.escape(login)
+    for m, pattern in _WRITES:
+        if m == method and re.fullmatch(pattern.replace("{me}", me), u.path, flags=re.I):
+            return None
+    return f"{method} {u.path} is not a call the workshop makes"
+
+
 class GitHub:
+    expires: str = ""  # when the token stops working, as GitHub reports it; "" if it never does
+
     def __init__(
         self,
         token: str,
@@ -58,7 +102,12 @@ class GitHub:
         url = path if path.startswith("http") else API + path
         if "/merge" in url and not url.endswith("/merge-upstream"):
             raise AssertionError("the workshop never merges")  # belt and braces; see the test
+        why = refused(method, url, self.login)
+        if why:
+            raise CallRefused(why)
         r = self._http.request(method, url, headers=self._headers, **kw)
+        if "github-authentication-token-expiration" in r.headers:
+            self.expires = r.headers["github-authentication-token-expiration"]
         return r
 
     def _json(self, method: str, path: str, **kw: Any) -> Any:
@@ -87,7 +136,8 @@ class GitHub:
             raise TokenRefused(f"token has scopes beyond public_repo: {sorted(extra)}")
         if "public_repo" not in scopes:
             raise TokenRefused("token lacks public_repo, so it cannot open pull requests")
-        return {"login": who, "scopes": sorted(scopes)}
+        # A classic token can be made to expire; one that never does is a standing risk.
+        return {"login": who, "scopes": sorted(scopes), "expires": self.expires or "never"}
 
     # ---- reading ---------------------------------------------------------------------------
 

@@ -17,8 +17,11 @@ does not open says so in the evidence, which is itself a finding.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import re
+import unicodedata
+from collections.abc import Sequence
 from email.message import Message
 
 import httpx
@@ -55,6 +58,62 @@ def kind_of(detail: str) -> str:
     if not detail:
         return "abstract_only"
     return getattr(detail, "kind", "detail")
+
+
+# Kinds that say nothing beyond the abstract was read.
+UNREAD = frozenset({"", "abstract_only", "page_unreachable"})
+SKETCH_SIZE = 128
+_WORD = re.compile(r"[^\W_]+")
+
+
+def _words(detail: str) -> list[str]:
+    """The evidence as words: letters and digits of any script, compatibility forms folded
+    (the "fi" ligature a PDF gives is two letters) and case ignored. Spacing, punctuation and
+    markup do not count, so the same text rendered again is the same words."""
+    return _WORD.findall(unicodedata.normalize("NFKC", detail).casefold())
+
+
+def fingerprint(detail: str) -> str:
+    """A short hash of evidence text, to tell later whether the evidence changed (held.py).
+    "" when there is no text, or when the text is only a note that a link did not open."""
+    if kind_of(detail) in UNREAD:
+        return ""
+    text = "".join(_words(detail))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16] if text else ""
+
+
+def sketch(detail: str) -> list[int]:
+    """The SKETCH_SIZE smallest hashes of the evidence's three-word phrases: a bottom-k
+    MinHash sketch. Two of them say about how much two texts share (`overlap`) without either
+    text being kept. [] where `fingerprint` is ""."""
+    if kind_of(detail) in UNREAD:
+        return []
+    words = _words(detail)
+    if not words:
+        return []
+    phrases = {" ".join(words[n : n + 3]) for n in range(max(1, len(words) - 2))}
+    hashes = {
+        int.from_bytes(hashlib.blake2b(p.encode("utf-8"), digest_size=6).digest(), "big")
+        for p in phrases
+    }
+    return sorted(hashes)[:SKETCH_SIZE]
+
+
+def overlap(a: Sequence[int], b: Sequence[int]) -> float | None:
+    """The share of three-word phrases two texts have in common, out of all the phrases in
+    either (their Jaccard overlap), estimated from their sketches. None when one is missing.
+
+    The k smallest hashes of the two sketches together are the k smallest of all the phrases
+    in either text, which is a uniform sample of those phrases, and a sampled phrase is in
+    both texts exactly when it is in both sketches. So the share of the sample found in both
+    estimates the overlap without bias, with a standard error of about
+    sqrt(J * (1 - J) / k): 0.02 near J = 0.95 for k = 128, never over 0.045, and exact when
+    the two texts together have fewer than k phrases."""
+    if not a or not b:
+        return None
+    in_a, in_b = set(a), set(b)
+    sample = sorted(in_a | in_b)[:SKETCH_SIZE]
+    return sum(1 for h in sample if h in in_a and h in in_b) / len(sample)
 
 
 def basis(kind: object) -> str:

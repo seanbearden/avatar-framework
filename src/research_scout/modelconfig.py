@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .held import HeldConfig
 from .settings import load_yaml
 
 ARENA_BASE_URL = "https://api.arena.ai"
@@ -88,6 +89,9 @@ class VettingConfig(ModelSpec):
     # the name is empty or the count is zero.
     challenger: str = ""
     challenger_items_per_run: int = Field(default=0, ge=0, le=20)
+    # What happens to a "hold" afterwards: free looks for new evidence, a second look when
+    # there is some, and an end after so many days (held.py).
+    held: HeldConfig = Field(default_factory=HeldConfig)
 
 
 class ModelConfig(BaseModel):
@@ -222,4 +226,5 @@ def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
         ),
         record_fn=source_record_fn(v),
         structured_method="json_schema" if anthropic_format(v) else None,
+        held=v.held,
     )

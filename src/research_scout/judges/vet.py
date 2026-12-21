@@ -32,7 +32,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .. import fence
-from ..details import kind_of
+from ..details import fingerprint, kind_of, sketch
 from ..interests import InterestModel
 from ..ledger import Ledger, billable
 from ..models import Item, Judgement
@@ -198,6 +198,7 @@ class VetJudge:
         detail_fn: Callable[[Item], str] | None = None,
         record_fn: Callable[[Item], str] | None = None,
         structured_method: str | None = "json_schema",
+        held: Any = None,
     ) -> None:
         self.ledger = ledger
         self.model_id = model_id
@@ -208,19 +209,25 @@ class VetJudge:
         self.peer_items = peer_items
         self.detail_fn = detail_fn
         self.record_fn = record_fn
+        self.held = held  # held.HeldConfig: how the pile of "hold" verdicts is worked
         self.version = f"{PROMPT_VERSION}:{model_id}"
         kwargs: dict[str, Any] = {"include_raw": True}
         if structured_method:
             kwargs["method"] = structured_method
         self._chain = chat_model.with_structured_output(VetOutput, **kwargs)
 
-    def judge(self, item: Item, interests: InterestModel) -> Judgement:
-        detail = ""
-        if self.detail_fn is not None:
-            try:
-                detail = self.detail_fn(item)
-            except Exception:  # noqa: BLE001 - missing evidence must not stop vetting
-                detail = ""
+    def judge(
+        self, item: Item, interests: InterestModel, *, detail: str | None = None
+    ) -> Judgement:
+        """Vet one item. `detail` is evidence the caller already fetched (a second look at a
+        held item, held.py); without it the evidence is fetched here."""
+        if detail is None:
+            detail = ""
+            if self.detail_fn is not None:
+                try:
+                    detail = self.detail_fn(item)
+                except Exception:  # noqa: BLE001 - missing evidence must not stop vetting
+                    detail = ""
         record = ""
         if self.record_fn is not None:
             try:
@@ -251,26 +258,33 @@ class VetJudge:
             raise JudgeError(f"unparseable output: {result.get('parsing_error')}")
 
         known = {p.id for p in interests.problems}
+        payload: dict[str, Any] = {
+            "relevance": parsed.relevance,
+            "source_credibility": parsed.source_credibility,
+            "work_credibility": parsed.work_credibility,
+            "claims": [c[:300] for c in parsed.claims[:3]],
+            "red_flags": [f[:300] for f in parsed.red_flags[:6]],
+            "testable": parsed.testable[:400] if parsed.testable else None,
+            "lab": parsed.lab.model_dump() if parsed.lab and parsed.testable else None,
+            "verdict": parsed.verdict,
+            "summary": parsed.summary[:600],
+            # What the vetter actually had in front of it, so a verdict is never read as
+            # better informed than it was.
+            "evidence": kind_of(detail),
+            # Its fingerprint, so a later look can tell whether the evidence changed.
+            "evidence_hash": fingerprint(detail),
+            "source_record": bool(record.strip()),
+        }
+        if parsed.verdict == "hold":
+            # A held item is followed up (held.py), which wants to know how much of the
+            # evidence changed, not only that it did.
+            payload["evidence_sketch"] = sketch(detail)
         return Judgement(
             judge=self.name,
             judge_version=f"{self.version}+{interests.fingerprint()}",
             item_id=item.id,
             score=round(parsed.relevance * parsed.work_credibility, 6),
             problem_id=parsed.problem_id if parsed.problem_id in known else None,
-            payload={
-                "relevance": parsed.relevance,
-                "source_credibility": parsed.source_credibility,
-                "work_credibility": parsed.work_credibility,
-                "claims": [c[:300] for c in parsed.claims[:3]],
-                "red_flags": [f[:300] for f in parsed.red_flags[:6]],
-                "testable": parsed.testable[:400] if parsed.testable else None,
-                "lab": parsed.lab.model_dump() if parsed.lab and parsed.testable else None,
-                "verdict": parsed.verdict,
-                "summary": parsed.summary[:600],
-                # What the vetter actually had in front of it, so a verdict is never read as
-                # better informed than it was.
-                "evidence": kind_of(detail),
-                "source_record": bool(record.strip()),
-            },
+            payload=payload,
             cost_usd=cost,
         )

@@ -2,7 +2,9 @@
 
     START -> fetch -> store -> judge -+-> END                      (no paid judges configured)
                                       +-> triage -+-> END          (triage only)
-                                                  +-> vet -> END   (escalation to a dearer model)
+                                                  +-> vet -> held -> END
+                                                      (escalation to a dearer model, then the
+                                                       pile of what it called promising but thin)
 
 Free work is the trunk; each paid step is a branch that exists only when it was configured for
 this run. A later step (a sandbox that runs code, delivery) slots in the same way.
@@ -14,12 +16,14 @@ cursor is not advanced, so the next run covers the gap.
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
+from .held import work_held
 from .interests import InterestModel
 from .judges import Judge
 from .judges.triage import JudgeError, TriageJudge
@@ -53,6 +57,7 @@ class ScoutState(TypedDict, total=False):
     judged: int
     triage: dict[str, Any]
     vet: dict[str, Any]
+    held: dict[str, Any]
 
 
 def since_for(library: Library, source: str, now: datetime, lookback: timedelta) -> datetime:
@@ -73,6 +78,7 @@ def build_graph(
     lookback: timedelta = DEFAULT_LOOKBACK,
     triage: TriageJudge | None = None,
     vet: VetJudge | None = None,
+    time_left: Callable[[], float | None] | None = None,
 ) -> Any:
     now = now or datetime.now(UTC)
     if vet is not None and triage is None:
@@ -151,7 +157,21 @@ def build_graph(
         lambda _: "vet" if vet is not None else "done",
         {"vet": "vet", "done": END},
     )
-    g.add_edge("vet", END)
+
+    def held_node(state: ScoutState) -> ScoutState:
+        assert vet is not None
+        try:
+            return {
+                "held": work_held(library, vet, interests, run_id, now=now, time_left=time_left)
+            }
+        except Exception as exc:  # noqa: BLE001 - the pile never fails the scout run
+            return {"held": {"error": f"{type(exc).__name__}: {exc}"[:300]}}
+
+    # What the vetter held is followed up in the same run: free looks for new evidence, and a
+    # second look only where there is some (held.py).
+    g.add_node("held", held_node)
+    g.add_edge("vet", "held")
+    g.add_edge("held", END)
     return g.compile()
 
 
@@ -333,7 +353,10 @@ def run_scout(
     lookback: timedelta = DEFAULT_LOOKBACK,
     triage: TriageJudge | None = None,
     vet: VetJudge | None = None,
+    time_left: Callable[[], float | None] | None = None,
 ) -> dict[str, Any]:
+    """One scout run. `time_left` tells the optional last step (the held pile) how many
+    seconds the calling job can still spare; None means no limit."""
     config = {
         "sources": {s.name: s.version for s in sources},
         "judges": {j.name: j.version for j in judges},
@@ -358,6 +381,7 @@ def run_scout(
             lookback=lookback,
             triage=triage,
             vet=vet,
+            time_left=time_left,
         )
         state: ScoutState = graph.invoke({})
     except Exception as exc:
@@ -371,6 +395,7 @@ def run_scout(
         "judged": state.get("judged", 0),
         "triage": state.get("triage"),
         "vet": state.get("vet"),
+        "held": state.get("held"),
     }
     status = "ok" if not summary["errors"] else "partial"
     library.finish_run(run_id, status, summary)

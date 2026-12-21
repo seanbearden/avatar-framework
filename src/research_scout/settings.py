@@ -43,7 +43,14 @@ ALLOWED: dict[str, frozenset[str]] = {
             "notebook.handle",
         }
     ),
-    "peers": frozenset({"peers.enabled", "peers.public_url", "peers.moltbook.enabled"}),
+    "peers": frozenset(
+        {
+            "peers.enabled",
+            "peers.public_url",
+            "peers.moltbook.enabled",
+            "peers.moltbook.bond.enabled",
+        }
+    ),
     "audience": frozenset({"enabled"}),
     "interview": frozenset({"enabled", "draft.enabled", "public_url"}),
     "coach": frozenset({"enabled", "public_url"}),

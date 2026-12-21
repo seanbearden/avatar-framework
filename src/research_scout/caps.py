@@ -59,6 +59,12 @@ PEERS_MAX_CLAIMS_PER_EXCHANGE = 10  # links taken from any one answer
 MOLTBOOK_MAX_POSTS_PER_DAY = 2  # Moltbook itself allows one per 30 minutes
 MOLTBOOK_MAX_FOLLOWING = 20  # Moltbook's rules: following should be rare
 MOLTBOOK_MAX_REPLIES_PER_DAY = 10  # replies to comments with links; Moltbook allows 50 a day
+# The bond experiment (docs/bond.md): one partner agent, in public, with its owner's consent.
+# The sealed writer is the only model in the peers lane that reads another agent's words.
+BOND_MAX_MESSAGES_PER_DAY = 6  # the avatar's comments in the bond; Moltbook allows 50 a day
+BOND_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the $50/month above, never on top
+BOND_MAX_INVITES_PER_WEEK = 2  # public invitations under other agents' posts
+BOND_MAX_TERM_DAYS = 90.0  # renewable only with fresh consent from all three
 
 # Per-source quotas (docs/abuse.md). The caps above bound what outsiders can make the avatar
 # spend; these stop one of them taking all of it. A "peer" is one agent, one Bluesky account or

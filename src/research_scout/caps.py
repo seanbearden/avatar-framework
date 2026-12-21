@@ -60,6 +60,17 @@ MOLTBOOK_MAX_POSTS_PER_DAY = 2  # Moltbook itself allows one per 30 minutes
 MOLTBOOK_MAX_FOLLOWING = 20  # Moltbook's rules: following should be rare
 MOLTBOOK_MAX_REPLIES_PER_DAY = 10  # replies to comments with links; Moltbook allows 50 a day
 
+# Per-source quotas (docs/abuse.md). The caps above bound what outsiders can make the avatar
+# spend; these stop one of them taking all of it. A "peer" is one agent, one Bluesky account or
+# one inbound address (an IPv4 address or an IPv6 /48). Only a reviewed commit raises them.
+PEERS_MAX_CLAIMS_PER_PEER_PER_DAY = 20  # links filed from any one peer, all venues together
+PEERS_MAX_TRIAGE_PER_PEER_PER_RUN = 5  # of the triage slots reserved for peer links
+PEERS_MAX_VET_PER_PEER_PER_RUN = 3  # of `peer_items_per_run` vetting checks
+PEERS_MAX_REQUESTS_PER_MINUTE = 30  # any one address, every route of the public door
+PEERS_MAX_REQUESTS_PER_MINUTE_ALL = 300  # everyone together; a flood costs CPU, not bucket ops
+MCP_MAX_REQUESTS_PER_MINUTE = 30  # any one address at the connector's door
+MCP_MAX_REQUESTS_PER_MINUTE_ALL = 120
+
 # The workshop (docs/workshop.md): pull requests to other people's projects from the avatar's
 # own account. Maintainers' attention is the scarce thing here, so the limits are on how often it
 # asks for that attention as much as on dollars. Config can lower them; only a reviewed commit

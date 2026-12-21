@@ -64,6 +64,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "phone": frozenset({"enabled", "screen_enabled", "dnc_registered_on", "talk_engine"}),
     "car": frozenset({"enabled"}),
     "mail": frozenset({"enabled"}),
+    "guardian": frozenset({"enabled"}),
     "dev": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),
 }

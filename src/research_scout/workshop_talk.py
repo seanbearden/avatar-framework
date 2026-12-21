@@ -24,6 +24,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from . import fence
 from .library import Library
 from .workshop_policy import AUTONOMY, BAN
 
@@ -139,7 +140,9 @@ def maintainer_feedback(
 def feedback_block(feedback: list[dict[str, str]]) -> str:
     return (
         "<untrusted>\n"
-        + "\n\n".join(f"[{f['kind']}] {f['text']}" for f in feedback)[:6000]
+        + fence.clean(
+            "\n\n".join(f"[{f['kind']}] {f['text']}" for f in feedback)[:6000], ("untrusted",)
+        )
         + "\n</untrusted>"
     )
 

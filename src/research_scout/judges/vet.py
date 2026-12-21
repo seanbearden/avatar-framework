@@ -31,12 +31,13 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .. import fence
 from ..details import kind_of
 from ..interests import InterestModel
 from ..ledger import Ledger, billable
 from ..models import Item, Judgement
 from . import house_rules
-from .triage import JudgeError
+from .triage import JudgeError, fence_note
 
 PROMPT_VERSION = "5"
 MAX_RECORD_CHARS = 1500
@@ -151,21 +152,21 @@ def build_prompt(item: Item, interests: InterestModel, detail: str, record: str 
     kind = kind_of(detail)
     # Evidence is a stranger's text: it must not be able to close its own tag and pose as
     # something else in the prompt.
-    body = _TAGS.sub("", detail[:MAX_DETAIL_CHARS])
+    body = fence.clean(_TAGS.sub("", detail[:MAX_DETAIL_CHARS]))
     evidence = (
         f'<evidence kind="{kind}">\n{body}\n</evidence>'
         if detail
         else "<evidence>none beyond the item text</evidence>"
     )
-    record = _TAGS.sub("", record[:MAX_RECORD_CHARS]).strip()
+    record = fence.clean(_TAGS.sub("", record[:MAX_RECORD_CHARS])).strip()
     source = f"<source_record>\n{record}\n</source_record>\n" if record else ""
     return (
         f"the owner's problems:\n{problems}\n\n"
         f'<item source="{item.source}">\n'
-        f"<title>{item.title}</title>\n"
-        f"<meta>{meta}</meta>\n"
-        f"<text>{item.abstract[:6000]}</text>\n"
-        f"</item>\n{source}{evidence}"
+        f"<title>{fence.clean(item.title)}</title>\n"
+        f"<meta>{fence.clean(meta)}</meta>\n"
+        f"<text>{fence.clean(item.abstract[:6000])}</text>\n"
+        f"</item>\n{source}{evidence}" + fence_note(item.title + "\n" + item.abstract[:6000])
     )
 
 

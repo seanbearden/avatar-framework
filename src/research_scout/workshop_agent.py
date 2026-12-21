@@ -27,6 +27,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from . import fence
 from .ledger import BudgetExceeded, Ledger, estimate_tokens, price
 from .workshop_sandbox import Sandbox, SandboxJob, SandboxResult
 
@@ -58,6 +59,8 @@ Rules:
 - Never edit CI, packaging, dependency, licence or ownership files.
 - Add or update a test that fails before your change and passes after, when the project has tests.
 - Reply with one JSON object in a ```json fence and nothing else."""
+
+UNTRUSTED_TAG = ("untrusted",)
 
 LOCATE = """<untrusted>
 Issue #{number} in {repo}: {title}
@@ -333,8 +336,9 @@ def build_fixer(
     common = {
         "number": issue.number,
         "repo": issue.repo,
-        "title": issue.title,
-        "body": issue.text(),
+        # Strangers' text cannot close the <untrusted> fence it sits in (fence.py).
+        "title": fence.clean(issue.title, UNTRUSTED_TAG),
+        "body": fence.clean(issue.text(), UNTRUSTED_TAG),
     }
 
     def locate(state: State) -> State:
@@ -360,7 +364,8 @@ def build_fixer(
     def write(state: State) -> State:
         contents = state["contents"]
         shown = "\n\n".join(
-            f"<untrusted path={p!r}>\n{t}\n</untrusted>" for p, t in contents.items()
+            f"<untrusted path={p!r}>\n{fence.clean(t, UNTRUSTED_TAG)}\n</untrusted>"
+            for p, t in contents.items()
         )
         tries = state.get("tries", 0) + 1
         fb = state.get("feedback", "")
@@ -375,7 +380,9 @@ def build_fixer(
                 ),
                 max_files=max_files,
                 max_lines=max_lines,
-                template=TEMPLATE.format(template=template[:4000]) if template else "",
+                template=TEMPLATE.format(template=fence.clean(template[:4000], UNTRUSTED_TAG))
+                if template
+                else "",
             )
         )
         if out.get("give_up"):

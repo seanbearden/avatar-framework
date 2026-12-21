@@ -19,6 +19,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
 from .interests import InterestModel
 from .judges import Judge
 from .judges.triage import JudgeError, TriageJudge
@@ -26,10 +27,18 @@ from .judges.vet import VetJudge
 from .ledger import BudgetExceeded
 from .library import Library
 from .models import Item
+from .quotas import fair_share
 from .sources import Source
 
 DEFAULT_LOOKBACK = timedelta(days=3)
 PEER_SOURCE = "peers"  # peers.SOURCE: links other AI agents sent the avatar
+
+
+def peer_of(item: Item) -> str:
+    """Who sent a peer link: one agent, one Bluesky account or one inbound address."""
+    return str(item.extra.get("peer") or item.url)
+
+
 # Re-read this much before the cursor on every run. Duplicates cost nothing (the library
 # de-duplicates), and sources index late arrivals out of order.
 OVERLAP = timedelta(days=1)
@@ -180,8 +189,9 @@ def select_for_triage(
         return [(i, False) for i in pool]
     # Links other agents sent go first: they are few, and on keywords they lose to a day's
     # papers almost every time, so they would sit unchecked. Vetting takes them from here.
+    # Round robin across senders, a few each, so one sender's flood cannot take every slot.
     peers = sorted((i for i in pool if i.source == PEER_SOURCE), key=lambda i: (i.published, i.id))
-    peers = peers[: judge.max_items // 2]
+    peers = fair_share(peers, peer_of, judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN)
     taken = {i.id for i in peers}
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(peers)
@@ -246,7 +256,9 @@ def select_for_vetting(
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
     peers.sort(key=lambda i: (i.published, i.id))
-    peers = peers[: getattr(vet, "peer_items", 0)]
+    peers = fair_share(
+        peers, peer_of, getattr(vet, "peer_items", 0), PEERS_MAX_VET_PER_PEER_PER_RUN
+    )
     taken |= {i.id for i in peers}
     below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
     below.sort(key=lambda i: i.id)

@@ -67,7 +67,10 @@ def model() -> str:
 
 def read_distance(pins: dict[str, int]) -> float | None:
     try:
-        from gpiozero import DistanceSensor  # type: ignore[import-not-found]
+        from gpiozero import (  # type: ignore[import-not-found]
+            DistanceSensor,
+            SmoothedInputDevice,
+        )
     except ImportError:
         return None
     # partial: without it, a sensor that never echoes (not wired yet, or a loose wire) is waited
@@ -80,6 +83,9 @@ def read_distance(pins: dict[str, int]) -> float | None:
         # Exactly 0 means no echo at all: the HC-SR04 reads 2 cm at the least.
         return round(float(sensor.distance), 3) or None
     finally:
+        # The base class stops the measuring thread. sensor.close() alone takes the trigger pin
+        # away first, and a measurement under way then ends in an error in the log.
+        SmoothedInputDevice.close(sensor)
         sensor.close()
 
 

@@ -1,8 +1,13 @@
 """arXiv source via the public Atom API (export.arxiv.org).
 
 arXiv asks API users to wait about 3 seconds between calls and to make one call per category
-batch, not per paper; `fetch_recent` makes a single request per run. Parsing is split from
-fetching so the parser can be tested on a saved response.
+batch, not per paper; after a normal day `fetch` makes a single request per run. Parsing is
+split from fetching so the parser can be tested on a saved response.
+
+The API is sometimes slow or briefly refuses. A call that times out, loses its connection or is
+answered "try later" is made again after a pause, at most twice in a run (`RETRY_WAITS_S`),
+because a run that gives up on the first bad minute brings no new papers until the next day's
+run pages back over the gap.
 """
 
 from __future__ import annotations
@@ -21,6 +26,13 @@ from .base import register
 
 API_URL = "https://export.arxiv.org/api/query"
 NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
+# Pauses before a second try. A run has this many second tries in all, however many pages it
+# reads, so with the 30 second timeout they add at most about a minute and a half to it. Both
+# pauses are longer than the 3 seconds arXiv asks for between calls.
+RETRY_WAITS_S = (5.0, 20.0)
+# Answers that mean "not now": asked too fast, or the server is in trouble. Any other error
+# status (a 400 for a bad query, say) would be the same on a second try, so it is not repeated.
+RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 
 
 def _text(el: ET.Element | None) -> str:
@@ -86,6 +98,7 @@ class ArxivSource:
             timeout=30.0, headers={"User-Agent": "research-scout/0.1"}
         )
         found: dict[str, Item] = {}
+        waits = list(RETRY_WAITS_S)  # shared by every page of this run
         try:
             for page in range(self.max_pages):
                 if page:
@@ -97,9 +110,7 @@ class ArxivSource:
                     "start": page * self.max_results,
                     "max_results": self.max_results,
                 }
-                resp = http.get(API_URL, params=params)
-                resp.raise_for_status()
-                items = parse_feed(resp.text)
+                items = parse_feed(self._get(http, params, waits).text)
                 for i in items:
                     if i.published >= since:
                         found.setdefault(i.id, i)
@@ -112,3 +123,22 @@ class ArxivSource:
             f"arXiv: {self.max_pages} pages did not reach back to {since.isoformat()}; "
             "the gap is larger than one run can cover"
         )
+
+    def _get(
+        self, http: httpx.Client, params: dict[str, str | int], waits: list[float]
+    ) -> httpx.Response:
+        """One page of results, asked for again after a pause when a try fails in passing.
+
+        `waits` holds the pauses this run still has and loses one for each second try. Once it
+        is empty the failure is raised as it came, so the run reports the real cause.
+        """
+        while True:
+            try:
+                resp = http.get(API_URL, params=params)
+                if resp.status_code not in RETRY_STATUS or not waits:
+                    resp.raise_for_status()
+                    return resp
+            except httpx.TransportError:  # a timeout or a lost connection, not an error status
+                if not waits:
+                    raise
+            self._sleep(waits.pop(0))

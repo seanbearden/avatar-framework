@@ -85,6 +85,17 @@ class BlobStore(Protocol):
         """Keys under prefix, sorted."""
 
 
+def s3_credentials(target: ReplicaTarget) -> dict[str, str]:
+    """boto3 client arguments for a target: keys from the environment, or a Google sign-in."""
+    if target.auth == "gcp-oidc":
+        return gcp_to_aws(target.role_arn, target.region)
+    env = f"AVATAR_REPLICA_{target.name.upper()}"
+    key_id, secret = os.environ.get(f"{env}_KEY_ID"), os.environ.get(f"{env}_SECRET")
+    if not key_id or not secret:
+        raise RuntimeError(f"set {env}_KEY_ID and {env}_SECRET")
+    return {"aws_access_key_id": key_id, "aws_secret_access_key": secret}
+
+
 class S3Store:
     """An S3-compatible bucket. Credentials come from the environment, never from a file in git:
     AVATAR_REPLICA_<NAME>_KEY_ID and AVATAR_REPLICA_<NAME>_SECRET."""
@@ -96,14 +107,7 @@ class S3Store:
             return
         import boto3  # optional dependency: pip install avatar[memory]
 
-        if target.auth == "gcp-oidc":
-            creds = gcp_to_aws(target.role_arn, target.region)
-        else:
-            env = f"AVATAR_REPLICA_{target.name.upper()}"
-            key_id, secret = os.environ.get(f"{env}_KEY_ID"), os.environ.get(f"{env}_SECRET")
-            if not key_id or not secret:
-                raise RuntimeError(f"set {env}_KEY_ID and {env}_SECRET")
-            creds = {"aws_access_key_id": key_id, "aws_secret_access_key": secret}
+        creds = s3_credentials(target)
         self._s3 = boto3.client(
             "s3",
             endpoint_url=target.endpoint,

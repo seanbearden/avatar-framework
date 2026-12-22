@@ -11,12 +11,18 @@ both optional: a sense whose library is missing reports nothing.
 
 Senses, by driver:
 - distance: an HC-SR04 on two GPIO pins (gpiozero.DistanceSensor), in metres.
+- motion: a PIR module's on/off pin (gpiozero.DigitalInputDevice): the share of the time since
+  the last report, in percent, in which it saw something warm move.
+- noise: a sound sensor's on/off pin: how many separate noises were louder than the sensor's
+  knob is set to since the last report. No sound is recorded; the pin carries none.
 - ble_count: how many distinct Bluetooth LE advertisers were heard in 10 s. Addresses are
   counted in memory and never sent or stored.
 - wifi_count: how many distinct Wi-Fi networks NetworkManager lists. Names are not sent.
 
 And outputs. When its config has a `screen`: a 128x64 OLED showing the avatar's text
-(luma.oled), fetched every 30 s and turned a page at a time. With a `touch` it also runs the touch
+(luma.oled), fetched every 30 s and turned a page at a time. With a distance sensor beside it, the
+sensor is read every few seconds, and once the avatar has learned from which distance the chair is
+taken, the screen lights when someone sits down and goes dark when they leave. With a `touch` it also runs the touch
 screen's program, pi_touch.py, which the same bundle carries as touch.py.
 """
 
@@ -29,6 +35,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -38,6 +45,12 @@ UPDATE_SECONDS = 6 * 3600
 USER_AGENT = "avatar-pi-agent"
 SCREEN_SECONDS = 30  # between two fetches of the text to show
 PAGE_SECONDS = 6
+CHAIR_SECONDS = 2.0  # between two looks at the chair; each look takes about one second
+LEFT_SECONDS = 60  # this long without anyone near: they left, and the screen goes dark
+SAME_SIT_SECONDS = 300  # back within this: the same sitting goes on
+BLIND_SECONDS = 300  # no distance for this long: the sensor is off, so the screen stays lit
+PIR_WARMUP_SECONDS = 60  # a PIR switches at random for about a minute after power-up
+NOISE_GAP_SECONDS = 2.0  # pulses closer together than this are one noise
 
 
 def load_config() -> dict[str, Any]:
@@ -57,12 +70,177 @@ def read_distance(pins: dict[str, int]) -> float | None:
         from gpiozero import DistanceSensor  # type: ignore[import-not-found]
     except ImportError:
         return None
-    sensor = DistanceSensor(echo=pins["echo"], trigger=pins["trigger"], max_distance=4)
+    # partial: without it, a sensor that never echoes (not wired yet, or a loose wire) is waited
+    # for without end, and the agent stops reporting and updating.
+    sensor = DistanceSensor(
+        echo=pins["echo"], trigger=pins["trigger"], max_distance=4, partial=True
+    )
     try:
-        time.sleep(0.5)
-        return round(float(sensor.distance), 3)
+        time.sleep(1.0)
+        # Exactly 0 means no echo at all: the HC-SR04 reads 2 cm at the least.
+        return round(float(sensor.distance), 3) or None
     finally:
         sensor.close()
+
+
+class Chair:
+    """Whether someone is in front of the distance sensor, looked at every few seconds.
+
+    The avatar supplies the distance (`cut`) under which the chair is taken (seat.py). Until it
+    has one, or when the sensor gives nothing, the screen is simply lit: never dark by mistake."""
+
+    def __init__(self, pins: dict[str, int], clock: Callable[[], float] = time.monotonic):
+        self.pins, self.clock = pins, clock
+        self.cut: float | None = None
+        self.changed = threading.Event()
+        self._lock = threading.Lock()
+        self._last: tuple[float, float] | None = None  # when, metres
+        self._near = 0  # looks in a row with someone near
+        self._seen = 0.0  # when someone was last there
+        self._sitting = False
+        self._sit = ""
+
+    def feed(self, metres: float | None) -> None:
+        now = self.clock()
+        with self._lock:
+            if metres is None:
+                return
+            self._last = (now, metres)
+            self._near = self._near + 1 if self.cut is not None and metres < self.cut else 0
+            if self._near < 2:  # one look alone may be somebody walking past
+                if self._sitting and now - self._seen > LEFT_SECONDS:
+                    self._sitting = False
+                    self.changed.set()
+                return
+            if not self._sitting:
+                if not self._sit or now - self._seen > SAME_SIT_SECONDS:
+                    self._sit = uuid.uuid4().hex[:12]
+                self._sitting = True
+                self.changed.set()
+            self._seen = now
+
+    def learn(self, cut: float | None) -> None:
+        with self._lock:
+            if self.cut is None and cut is not None:
+                self._seen = self.clock()  # lit until it has had time to look
+            self.cut = cut
+
+    def _known(self) -> bool:
+        return (
+            self.cut is not None
+            and self._last is not None
+            and self.clock() - self._last[0] <= BLIND_SECONDS
+        )
+
+    def lit(self) -> bool:
+        with self._lock:
+            recent = self.clock() - self._seen <= LEFT_SECONDS
+            return self._sitting or recent or not self._known()
+
+    def sit(self) -> str:
+        """What the avatar is told: this sitting's own name, "away", or nothing when not known."""
+        with self._lock:
+            return "" if not self._known() else self._sit if self._sitting else "away"
+
+    def metres(self) -> float | None:
+        with self._lock:
+            fresh = self._last is not None and self.clock() - self._last[0] <= 30
+            return self._last[1] if self._last is not None and fresh else None
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.feed(read_distance(self.pins))
+            except Exception as exc:  # noqa: BLE001 - tried again, less often
+                print(f"chair: {type(exc).__name__}: {exc}", file=sys.stderr)
+                time.sleep(30)
+            time.sleep(CHAIR_SECONDS)
+
+
+CHAIR: Chair | None = None  # set when the device has both a screen and a distance sensor
+
+
+class Watch:
+    """An on/off pin, watched between two reports from gpiozero's callbacks: how long it was
+    high, and how many separate noises (falling edges, close ones counted once) it gave. Falling
+    edges come once per pulse whether a module's output idles high or low."""
+
+    def __init__(
+        self,
+        high: bool = False,
+        ignore: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lock, self._clock = threading.Lock(), clock
+        self._start = clock() + ignore  # nothing before this counts
+        self._since: float | None = self._start if high else None
+        self._high_s, self._noises, self._last = 0.0, 0, float("-inf")
+        self.device: Any = None  # keeps the pin open
+
+    def rise(self) -> None:
+        with self._lock:
+            if self._since is None:
+                self._since = self._clock()
+
+    def fall(self) -> None:
+        with self._lock:
+            now = self._clock()
+            self._add_high(now)
+            self._since = None
+            if now >= self._start:
+                if now - self._last > NOISE_GAP_SECONDS:
+                    self._noises += 1
+                self._last = now
+
+    def _add_high(self, now: float) -> None:
+        if self._since is not None:
+            self._high_s += max(0.0, now - max(self._since, self._start))
+
+    def take(self) -> tuple[float, int] | None:
+        """(percent of the time high, noises) since the last call; None before there is any."""
+        with self._lock:
+            now = self._clock()
+            if now <= self._start:
+                return None
+            self._add_high(now)
+            if self._since is not None:
+                self._since = now
+            out = round(100.0 * self._high_s / (now - self._start), 1), self._noises
+            self._start, self._high_s, self._noises = now, 0.0, 0
+            return out
+
+
+WATCHES: dict[int, Watch] = {}  # pin -> its watch, for as long as the agent runs
+
+
+def watch_pin(pin: int, driver: str) -> Watch | None:
+    """The pin's watch, opened the first time. None without gpiozero."""
+    if pin not in WATCHES:
+        try:
+            from gpiozero import DigitalInputDevice
+        except ImportError:
+            return None
+        # With its wire off, a pin rests where nothing is reported: low for motion, high for
+        # noise. (gpiozero's "active" is the low level when it pulls a pin up.)
+        pull_up = driver == "noise"
+        device = DigitalInputDevice(pin, pull_up=pull_up)
+        high = bool(device.is_active) != pull_up
+        watch = Watch(high, PIR_WARMUP_SECONDS if driver == "motion" else 0.0)
+        watch.device = device
+        device.when_activated = watch.fall if pull_up else watch.rise
+        device.when_deactivated = watch.rise if pull_up else watch.fall
+        WATCHES[pin] = watch
+    return WATCHES[pin]
+
+
+def open_watches(cfg: dict[str, Any]) -> None:
+    """Start watching at once, so the first report already covers something."""
+    for part in cfg.get("parts", []):
+        if part["driver"] in ("motion", "noise"):
+            try:
+                watch_pin(int(part["pins"]["out"]), part["driver"])
+            except Exception as exc:  # noqa: BLE001 - tried again at each report
+                print(f"{part.get('id')}: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def ble_count(seconds: float = 10.0) -> int | None:
@@ -92,9 +270,20 @@ def readings(cfg: dict[str, Any]) -> dict[str, Any]:
     for part in cfg.get("parts", []):
         try:
             if part["driver"] == "distance":
-                value = read_distance({k: int(v) for k, v in part["pins"].items()})
+                # Two readers of the same pins would disturb each other.
+                value = (
+                    CHAIR.metres()
+                    if CHAIR is not None
+                    else read_distance({k: int(v) for k, v in part["pins"].items()})
+                )
                 if value is not None:
                     body[part["keys"]["distance"]] = value
+            elif part["driver"] in ("motion", "noise"):
+                watch = watch_pin(int(part["pins"]["out"]), part["driver"])
+                seen = watch.take() if watch is not None else None
+                if seen is not None:
+                    motion = part["driver"] == "motion"
+                    body[part["keys"]["motion" if motion else "noises"]] = seen[0 if motion else 1]
         except Exception as exc:  # noqa: BLE001 - one sense failing never stops the others
             print(f"{part.get('id')}: {type(exc).__name__}: {exc}", file=sys.stderr)
     for sense, fn, key in (
@@ -175,11 +364,18 @@ def pages(text: str, width: int, rows: int, measure: Callable[[str], float]) -> 
     return ["\n".join(lines[i : i + rows]) for i in range(0, len(lines), rows)] or [""]
 
 
+def line_top(n: int) -> int:
+    """Where line n starts. the owner's screen is yellow in its top 16 rows and blue below, with a gap
+    between them, so only the first line goes in the top part. Five lines still fit in 64 rows."""
+    return 2 if n == 0 else 16 + (n - 1) * 12
+
+
 def draw(device: Any, page: str, shift: int = 0) -> None:
     from luma.core.render import canvas  # type: ignore[import-not-found]
 
     with canvas(device) as d:
-        d.multiline_text((shift, 0), page, fill="white", font=screen_font(), spacing=2)
+        for n, line in enumerate(page.split("\n")):
+            d.text((shift, line_top(n)), line, fill="white", font=screen_font())
 
 
 def screen_font() -> Any:
@@ -188,9 +384,28 @@ def screen_font() -> Any:
     return ImageFont.load_default()
 
 
-def screen_loop(cfg: dict[str, Any], device: Any = None, rounds: int | None = None) -> None:
+def told(data: bytes, chair: Chair | None) -> str:
+    """The text in the avatar's answer. The answer also carries the distance under which the
+    chair is taken, once that is known."""
+    raw = data.decode("ascii", "replace")
+    try:
+        got = json.loads(raw)
+    except ValueError:
+        return raw  # an older service sends the text alone
+    if not isinstance(got, dict):
+        return raw
+    if chair is not None:
+        cut = got.get("cut")
+        chair.learn(float(cut) if isinstance(cut, int | float) and 0.05 < cut < 4 else None)
+    return str(got.get("text") or "")
+
+
+def screen_loop(
+    cfg: dict[str, Any], device: Any = None, rounds: int | None = None, chair: Chair | None = None
+) -> None:
     """Shows the avatar's text until the process ends. The last text stays up while the network
-    is down. The picture moves by a pixel now and then, so a still text does not burn in."""
+    is down. The picture moves by a pixel now and then, so a still text does not burn in. With a
+    chair to look at, the screen is dark while nobody sits there."""
     if device is None:
         from luma.core.interface.serial import i2c  # type: ignore[import-not-found]
         from luma.oled.device import ssd1306  # type: ignore[import-not-found]
@@ -199,41 +414,76 @@ def screen_loop(cfg: dict[str, Any], device: Any = None, rounds: int | None = No
         device.contrast(80)
     margin, height = 4, 12  # room for the shift; one line of the built-in font
     font = screen_font()
-    text, n = "Hello. Connecting...", 0
+    text, n, dark = "Hello. Connecting...", 0, False
 
     def measure(words: str) -> float:
         # In one-bit mode, as it is drawn: letters are wider there than in smooth text.
         return float(font.getlength(words, "1"))
 
+    def rest(seconds: float) -> bool:
+        """Waits. True when somebody sat down or left meanwhile."""
+        if chair is None:
+            time.sleep(seconds)
+            return False
+        return chair.changed.wait(seconds)
+
     while rounds is None or n < rounds:
+        if chair is not None:
+            chair.changed.clear()
+        sit = chair.sit() if chair is not None else ""
         try:
-            text = _get(cfg["url"]).decode("ascii", "replace")
+            text = told(_get(f"{cfg['url']}?v=2&sit={sit}"), chair)
         except Exception as exc:  # noqa: BLE001 - keep the last text and try again
             print(f"screen text: {type(exc).__name__}: {exc}", file=sys.stderr)
+        n += 1
+        if chair is not None and not chair.lit():
+            if not dark:
+                device.hide()
+                dark = True
+            rest(SCREEN_SECONDS)
+            continue
         shown = pages(text, device.width - margin, device.height // height, measure)
         until = time.monotonic() + SCREEN_SECONDS
-        while True:
+        moved = False
+        while not moved:
             for page in shown:  # every page once, even when that takes longer than a fetch
                 draw(device, page, n % margin)
-                time.sleep(PAGE_SECONDS)
+                if dark:  # drawn first, so the old text never flashes up
+                    device.show()
+                    dark = False
+                moved = rest(PAGE_SECONDS)
+                if moved:
+                    break
             if time.monotonic() >= until:
                 break
-        n += 1
 
 
-def run_screen(cfg: dict[str, Any]) -> None:
+def run_screen(cfg: dict[str, Any], chair: Chair | None = None) -> None:
     while True:
         try:
-            screen_loop(cfg)
+            screen_loop(cfg, chair=chair)
         except Exception as exc:  # noqa: BLE001 - a loose wire must not stop the sensors
             print(f"screen: {type(exc).__name__}: {exc}", file=sys.stderr)
         time.sleep(60)
 
 
+def start_chair(cfg: dict[str, Any]) -> Chair | None:
+    """Looks at the chair all the time when the device can also show something."""
+    global CHAIR
+    part = next((p for p in cfg.get("parts", []) if p["driver"] == "distance"), None)
+    if part is None or not cfg.get("screen"):
+        return None
+    CHAIR = Chair({k: int(v) for k, v in part["pins"].items()})
+    threading.Thread(target=CHAIR.run, daemon=True).start()
+    return CHAIR
+
+
 def main() -> int:
     cfg = load_config()
+    open_watches(cfg)
+    chair = start_chair(cfg)
     if cfg.get("screen"):
-        threading.Thread(target=run_screen, args=(cfg["screen"],), daemon=True).start()
+        threading.Thread(target=run_screen, args=(cfg["screen"], chair), daemon=True).start()
     if cfg.get("touch"):
         import touch  # type: ignore[import-not-found]
 

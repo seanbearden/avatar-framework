@@ -39,6 +39,10 @@ ALLOWED: dict[str, frozenset[str]] = {
             "replicas.recipient",
             "replicas.body_recipient",
             "replicas.targets",
+            "buried.enabled",
+            "buried.recipient",
+            "buried.verify_key",
+            "buried.hosts",
             "notebook.enabled",
             "notebook.handle",
         }
@@ -51,7 +55,7 @@ ALLOWED: dict[str, frozenset[str]] = {
             "peers.moltbook.bond.enabled",
         }
     ),
-    "audience": frozenset({"enabled"}),
+    "audience": frozenset({"enabled", "talk.enabled"}),
     "interview": frozenset({"enabled", "draft.enabled", "public_url"}),
     "coach": frozenset({"enabled", "public_url"}),
     "scrolling": frozenset({"enabled", "public_url"}),

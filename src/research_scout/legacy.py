@@ -293,10 +293,15 @@ def _tables(db: sqlite3.Connection) -> list[str]:
 
 
 def build_bundle(
-    library_path: Path, texts: Mapping[str, Path], *, now: datetime | None = None
+    library_path: Path,
+    texts: Mapping[str, Path],
+    *,
+    now: datetime | None = None,
+    jsonl: bool = True,
 ) -> tuple[bytes, dict[str, Any]]:
     """The bundle (tar.gz bytes) and its manifest. `texts` maps names inside the bundle to
-    files to include as they are (persona, interests, this plan); missing ones are listed."""
+    files to include as they are (persona, interests, this plan); missing ones are listed.
+    `jsonl=False` leaves out the JSON Lines twin of each table (its rows are still counted)."""
     now = now or datetime.now(UTC)
     files: dict[str, bytes] = {}
     tables: dict[str, int] = {}
@@ -312,6 +317,9 @@ def build_bundle(
         try:
             integrity = str(dst.execute("PRAGMA integrity_check").fetchone()[0])
             for t in _tables(dst):
+                if not jsonl:
+                    tables[t] = int(dst.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0])
+                    continue
                 cur = dst.execute(f'SELECT * FROM "{t}"')
                 cols = [d[0] for d in cur.description]
                 lines = [
@@ -342,7 +350,7 @@ def build_bundle(
         "files": {n: hashlib.sha256(b).hexdigest() for n, b in sorted(files.items())},
         "readme": (
             "The avatar's memory of the owner, in open formats. library.sqlite is the "
-            "database; tables/*.jsonl is the same data, one JSON object per row. Text files "
+            "database; tables/*.jsonl, where present, is the same data, one JSON object per row. Text files "
             "are as they were in the repository. Hashes are SHA-256. See docs/legacy.md."
         ),
     }

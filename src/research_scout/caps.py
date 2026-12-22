@@ -120,7 +120,8 @@ CHARTS_MAX_SYMBOLS = 45
 CHARTS_MAX_PUSHES_PER_DAY = 1
 
 # The audience (docs/audience.md): what it does when many people and agents interact with it.
-# No model calls, so no dollars; the limits are on how much it does in public. Bluesky's bot
+# Conversations aside, no model calls, so no dollars; the limits are on how much it does in
+# public. Bluesky's bot
 # guidance: like, repost or reply only to accounts that tagged the bot (opt-in), and bulk or
 # spammy likes and follows break its Community Guidelines. Config can lower these; only a
 # reviewed commit raises them.
@@ -131,6 +132,11 @@ AUDIENCE_MAX_MUTES_PER_DAY = 50  # private; nobody is told
 AUDIENCE_MAX_FEED_READS_PER_RUN = 10  # public posting-pattern checks
 AUDIENCE_MAX_CLAIMS_PER_DAY = 30  # links from replies put in the library to be vetted
 AUDIENCE_MAX_PUSHES_PER_DAY = 1  # the field report
+# Conversations on Bluesky (bsky_talk.py): replies to people who replied to it or tagged it.
+BSKY_TALK_MAX_REPLIES_PER_DAY = 20
+BSKY_TALK_MAX_PER_ACCOUNT_PER_DAY = 5
+BSKY_TALK_MAX_PER_THREAD = 10  # to one account in one thread; two bots must not loop
+BSKY_TALK_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the monthly cap, never on top
 
 # The opportunity lane (docs/opportunities.md): GitHub's API and public pages, no model calls,
 # so no dollars. The limit is on the owner's attention. Config cannot raise it.

@@ -11,8 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 MAX_USD_PER_JOB = 2.00
-MAX_USD_PER_DAY = 3.00
-MAX_USD_PER_MONTH = 50.00
+# Raised from $3 and $50 by the owner on 2026-12-21 (card: "$1.50 a call, $3 a day" for video calls
+# with a face, docs/video.md).
+MAX_USD_PER_DAY = 6.00
+MAX_USD_PER_MONTH = 80.00
 
 # Vision (docs/vision.md): its own, tighter limits inside the caps above. A capture that would
 # break any of them is not read; the owner gets "not read: over today's vision budget".
@@ -85,7 +87,7 @@ WORKSHOP_MAX_PRS_PER_DAY = 1
 WORKSHOP_MAX_PRS_PER_WEEK = 5
 WORKSHOP_MAX_OPEN_PRS = 3  # across every project
 WORKSHOP_MAX_USD_PER_ATTEMPT = 1.00
-WORKSHOP_MAX_USD_PER_DAY = 1.50  # inside the $3/day and $50/month above, never on top
+WORKSHOP_MAX_USD_PER_DAY = 1.50  # inside the $6/day and $80/month above, never on top
 WORKSHOP_MAX_SANDBOX_RUNS_PER_ATTEMPT = 6
 WORKSHOP_MAX_CHANGED_FILES = 4
 WORKSHOP_MAX_CHANGED_LINES = 200
@@ -102,7 +104,7 @@ SKILL_MAX_FETCHES = 10
 SKILLS_MAX_PRS_PER_WEEK = 2
 SKILLS_MAX_OPEN_PRS = 1
 SKILLS_MAX_USD_PER_ATTEMPT = 1.00
-SKILLS_MAX_USD_PER_WEEK = 3.00  # inside the $3/day and $50/month above, never on top
+SKILLS_MAX_USD_PER_WEEK = 3.00  # inside the $6/day and $80/month above, never on top
 SKILLS_MAX_SANDBOX_RUNS_PER_ATTEMPT = 4
 
 # Issues in its own repository for what it cannot build without the owner (docs/ideas.md). His
@@ -141,7 +143,7 @@ VENDOR_MAX_MCP_CALLS_PER_QUESTION = 2  # tools/call on one docs server, per ques
 VENDOR_MAX_PROBES_PER_RUN = 8  # docs bases checked for doors in one run (each at most monthly)
 # Step 2 (vendor_read.py): a model reads a lead's pages into an answer that code confirms.
 VENDOR_MAX_READS_PER_RUN = 5
-VENDOR_MAX_USD_PER_WEEK = 0.50  # inside the $3/day and $50/month above, never on top
+VENDOR_MAX_USD_PER_WEEK = 0.50  # inside the $6/day and $80/month above, never on top
 VENDOR_MAX_ANSWERS_PER_PUSH = 3  # confirmed answers added to the funding push
 # Rung 3 groundwork (vendor_widgets.py): which chat widget a program page embeds and whether the
 # site's terms ban agents. Reads only, at most this many hosts a run, each at most monthly.

@@ -4,12 +4,17 @@ Jetson) that runs a language model locally (docs/reader.md). The job publishes t
 the avatar's service; install.sh puts it in /opt/avatar-reader with the box's config.json,
 installs Ollama, and runs this as the unprivileged user avatar-reader.
 
-It only ever calls out, and to two places: the avatar's service, and Ollama on this machine
+It only ever calls out, and to two places: the avatar's services, and Ollama on this machine
 (127.0.0.1). It fetches a list of reading jobs from its own signed address. A job is text: a
 system prompt and one item to assess. The model reads it with no tools and must answer in the
 fixed shape below (two scores, a short hook, a short reason), which Ollama enforces and this
 file checks again; that answer is all that is posted back. The item's text is untrusted, and
 nothing it says can make this agent do anything but score it.
+
+When its config has a `photos_url`, it also reads the avatar's camera (docs/eye.md): beside the
+scoring it asks every few seconds for a photo the owner has just asked for. The same local model
+describes it, with no tools, and only its words are posted back. The photo is held in memory
+and never written to disk here.
 
 Every six hours it reads the manifest: when the version changed, it fetches this file, checks
 its SHA-256, replaces it and exits, and systemd starts the new version. Standard library only.
@@ -17,11 +22,13 @@ its SHA-256, replaces it and exits, and systemd starts the new version. Standard
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import platform
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -40,6 +47,13 @@ MAX_JOBS = 200  # jobs read from one batch
 MAX_TOKENS = 400  # the most the model may write for one item
 READ_TIMEOUT_S = 600
 PULL_TIMEOUT_S = 3600
+PHOTO_POLL_S = 5
+PHOTO_CHECK_S = 600  # between two looks at which model to have ready
+PHOTO_RETRY_S = 60  # after a failure: no network, no Ollama, or the box is not registered
+PHOTO_TIMEOUT_S = 110  # the avatar stops waiting at 120
+MAX_PHOTO = 1024 * 1024
+MAX_WORDS = 300  # tokens the model may write about a photo
+TICKET = re.compile(r"^[0-9a-f]{24}$")
 MODEL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}(:[a-z0-9][a-z0-9._-]{0,40})?$")
 JOB_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
@@ -246,8 +260,74 @@ def work(cfg: dict[str, Any], *, stop_after: int | None = None) -> int:
     return ran
 
 
+def read_photo(job: dict[str, Any]) -> dict[str, Any]:
+    """One photo and one question through the local model."""
+    model, system, question = str(job["model"]), str(job["system"]), str(job["question"])
+    jpeg = base64.b64decode(str(job["jpeg"]), validate=True)
+    if not MODEL.match(model) or len(system) + len(question) > MAX_TEXT:
+        raise ValueError("photo job")
+    if len(jpeg) > MAX_PHOTO or not jpeg.startswith(b"\xff\xd8"):
+        raise ValueError("not a photo")
+    start = time.monotonic()
+    out = _json(
+        f"{OLLAMA}/api/chat",
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {
+                    "role": "user",
+                    "content": question or "What do you see?",
+                    "images": [base64.b64encode(jpeg).decode()],
+                },
+            ],
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": MAX_WORDS},
+        },
+        timeout=PHOTO_TIMEOUT_S,
+    )
+    text = str(out["message"]["content"]).strip()
+    if not text:
+        raise ValueError("the model said nothing")
+    return {"text": text[:4000], "seconds": round(time.monotonic() - start, 1)}
+
+
+def photos(url: str, *, polls: int | None = None) -> int:
+    """Have the model ready, then ask for photos for a while. Returns how many were read."""
+    ensure_model(str(_json(f"{url}/hello")["model"]))
+    until, n, asked = time.monotonic() + PHOTO_CHECK_S, 0, 0
+    while time.monotonic() < until and (polls is None or asked < polls):
+        asked += 1
+        job = _json(f"{url}/next")  # 204, no body: nothing to read
+        if not job:
+            time.sleep(PHOTO_POLL_S)
+            continue
+        ticket = str(job["ticket"])
+        if not TICKET.match(ticket):
+            raise ValueError("ticket")
+        try:
+            said = read_photo(job)
+        except Exception as exc:  # noqa: BLE001 - reported, so the avatar need not wait
+            print(f"photo: {type(exc).__name__}: {exc}", file=sys.stderr)
+            said = {"error": type(exc).__name__}
+        post(f"{url}/{ticket}", said)
+        n += 1
+    return n
+
+
+def photo_loop(url: str) -> None:
+    while True:
+        try:
+            photos(url)
+        except Exception as exc:  # noqa: BLE001 - try again; the scoring goes on beside it
+            print(f"photos: {type(exc).__name__}: {exc}", file=sys.stderr)
+            time.sleep(PHOTO_RETRY_S)
+
+
 def main() -> int:
     cfg = load_config()
+    if cfg.get("photos_url"):
+        threading.Thread(target=photo_loop, args=(str(cfg["photos_url"]),), daemon=True).start()
     last_update = 0.0
     while True:
         if time.time() - last_update >= UPDATE_SECONDS:

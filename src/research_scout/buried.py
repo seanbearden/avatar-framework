@@ -547,11 +547,18 @@ class S3Host:
             out.append((bytes(o["Body"].read()), o["LastModified"]))
         return out
 
+    @staticmethod
+    def _version(vid: str) -> dict[str, Any]:
+        """One version, past a governance-mode Object Lock (Backblaze) if the key is allowed to.
+        `forget` needs that; the job's key must not have it, which is what the probe checks."""
+        return {"VersionId": vid, "BypassGovernanceRetention": True}
+
     def delete(self, name: str) -> None:
         key = self.host.prefix + name
         versions = [v for v in self._versions(key) if v["Key"] == key]
         for v in versions:
-            self._s3.delete_object(Bucket=self.host.bucket, Key=key, VersionId=v["VersionId"])
+            kw = self._version(v["VersionId"])
+            self._s3.delete_object(Bucket=self.host.bucket, Key=key, **kw)
         if not versions:
             self._s3.delete_object(Bucket=self.host.bucket, Key=key)
 
@@ -566,7 +573,7 @@ class S3Host:
             if not made:
                 self.put(name, b"probe: may these credentials delete?")
                 made = self._s3.head_object(Bucket=self.host.bucket, Key=key)
-            kw = {"VersionId": v} if (v := made.get("VersionId")) else {}
+            kw = self._version(v) if (v := made.get("VersionId")) else {}
             self._s3.delete_object(Bucket=self.host.bucket, Key=key, **kw)
         except Exception as exc:  # noqa: BLE001
             code = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")

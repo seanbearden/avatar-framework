@@ -79,8 +79,8 @@ class Host(ReplicaTarget):
     pieces: int = Field(default=2, ge=1, le=8)
     # What stops the job's own credentials from destroying pieces here:
     #   write-once     they may only create new objects (the AWS role's policy)
-    #   locked         the bucket has a lock or retention rule (R2, B2, Oracle)
-    #   no-delete-key  they cannot delete, and the bucket keeps old versions
+    #   locked         the bucket has a lock or retention rule (R2, Oracle)
+    #   no-delete-key  they cannot delete, and the bucket keeps old versions (B2)
     guard: Literal["none", "write-once", "locked", "no-delete-key"] = "none"
     # Bucket in the path or in the host name; Tigris documents only the second.
     addressing: Literal["path", "virtual"] = "path"
@@ -508,7 +508,7 @@ class S3Host:
 
     def put(self, name: str, data: bytes) -> None:
         kw: dict[str, Any] = {"IfNoneMatch": "*"} if self.host.guard == "write-once" else {}
-        # A bucket with a default retention (Backblaze's Object Lock) takes no upload without it.
+        # A bucket with a default Object Lock retention takes no upload without it.
         kw["ContentMD5"] = b64encode(hashlib.md5(data, usedforsecurity=False).digest()).decode()
         self._s3.put_object(Bucket=self.host.bucket, Key=self.host.prefix + name, Body=data, **kw)
 
@@ -547,18 +547,11 @@ class S3Host:
             out.append((bytes(o["Body"].read()), o["LastModified"]))
         return out
 
-    @staticmethod
-    def _version(vid: str) -> dict[str, Any]:
-        """One version, past a governance-mode Object Lock (Backblaze) if the key is allowed to.
-        `forget` needs that; the job's key must not have it, which is what the probe checks."""
-        return {"VersionId": vid, "BypassGovernanceRetention": True}
-
     def delete(self, name: str) -> None:
         key = self.host.prefix + name
         versions = [v for v in self._versions(key) if v["Key"] == key]
         for v in versions:
-            kw = self._version(v["VersionId"])
-            self._s3.delete_object(Bucket=self.host.bucket, Key=key, **kw)
+            self._s3.delete_object(Bucket=self.host.bucket, Key=key, VersionId=v["VersionId"])
         if not versions:
             self._s3.delete_object(Bucket=self.host.bucket, Key=key)
 
@@ -573,7 +566,7 @@ class S3Host:
             if not made:
                 self.put(name, b"probe: may these credentials delete?")
                 made = self._s3.head_object(Bucket=self.host.bucket, Key=key)
-            kw = self._version(v) if (v := made.get("VersionId")) else {}
+            kw = {"VersionId": v} if (v := made.get("VersionId")) else {}
             self._s3.delete_object(Bucket=self.host.bucket, Key=key, **kw)
         except Exception as exc:  # noqa: BLE001
             code = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")

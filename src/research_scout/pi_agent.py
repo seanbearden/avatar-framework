@@ -15,8 +15,9 @@ Senses, by driver:
   counted in memory and never sent or stored.
 - wifi_count: how many distinct Wi-Fi networks NetworkManager lists. Names are not sent.
 
-And one output, when its config has a `screen`: a 128x64 OLED showing the avatar's text
-(luma.oled), fetched every 30 s and turned a page at a time.
+And outputs. When its config has a `screen`: a 128x64 OLED showing the avatar's text
+(luma.oled), fetched every 30 s and turned a page at a time. With a `touch` it also runs the touch
+screen's program, pi_touch.py, which the same bundle carries as touch.py.
 """
 
 from __future__ import annotations
@@ -233,6 +234,10 @@ def main() -> int:
     cfg = load_config()
     if cfg.get("screen"):
         threading.Thread(target=run_screen, args=(cfg["screen"],), daemon=True).start()
+    if cfg.get("touch"):
+        import touch  # type: ignore[import-not-found]
+
+        threading.Thread(target=touch.run, args=(cfg["touch"],), daemon=True).start()
     last_update = 0.0
     while True:
         if time.time() - last_update >= UPDATE_SECONDS:

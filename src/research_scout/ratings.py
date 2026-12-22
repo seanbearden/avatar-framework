@@ -17,7 +17,9 @@ How a tap travels:
    paired private chat. `take_tap` checks the ticket and writes one empty object whose name
    says everything: `ratings/taps/<ticket>/<time>-<kind>`. The chat service never opens the
    library and calls no model. The button he chose gets a tick and the others stay, so a later
-   tap is how he changes his mind.
+   tap is how he changes his mind. When the ticket carries the avatar's forecast of his
+   rating (`note_guess`, tailwag.py), the confirmation of the tap says it: "Noted: useful. My
+   guess was 41%."
 3. The next job that holds the library lists `ratings/taps/` once and records every tap it has
    not seen (`sync_taps`), oldest first, so the latest tap is the rating that stands. A rating
    lands at the next run, not instantly, as with ntfy.
@@ -58,6 +60,7 @@ TOASTS = {
 }
 MAX_TAPS_PER_SYNC = 500
 _TICKET = re.compile(r"[0-9a-f]{16}")
+_GUESS = re.compile(r"\d{1,3}%")  # all a ticket may carry of the forecast: "41%"
 _TAP = re.compile(r"^ratings/taps/([0-9a-f]{16})/(\d{13})-(ru|rn|rk)$")
 
 Keyboard = list[list[dict[str, str]]]
@@ -101,6 +104,21 @@ def ticket_for(lib: Library, chat_blobs: Blobs, item_id: str, now: datetime) -> 
     return tid
 
 
+def note_guess(chat_blobs: Blobs, tid: str, guess: str) -> None:
+    """Put the avatar's forecast of his rating (tailwag.py) on the item's ticket, so that the
+    confirmation of his tap can say it. Nothing but a bare percentage is written, and a ticket
+    that is not on file is left alone."""
+    if not _GUESS.fullmatch(guess):
+        return
+    name = f"{TICKETS}{tid}.json"
+    try:
+        data = json.loads(chat_blobs.get(name) or b"")
+    except ValueError:
+        return
+    if isinstance(data, dict) and "expires_at" in data and data.get("guess") != guess:
+        chat_blobs.put(name, json.dumps({**data, "guess": guess}).encode())
+
+
 def keyboard(tid: str, chosen: str | None = None) -> Keyboard:
     """One row of three buttons. `chosen` marks the rating already given."""
     return [
@@ -133,14 +151,18 @@ def take_tap(
     now = now or datetime.now(UTC)
     raw = chat_blobs.get(f"{TICKETS}{tid}.json")
     try:
-        expires = datetime.fromisoformat(json.loads(raw or b"")["expires_at"])
+        ticket = json.loads(raw or b"")
+        expires = datetime.fromisoformat(ticket["expires_at"])
     except (ValueError, KeyError, TypeError):
         return "That one is no longer on file", []
     if now >= expires:
         return "Too old to rate now", []
     stamp = int(now.timestamp() * 1000)
     chat_blobs.put(f"{TAPS}{tid}/{stamp:013d}-{_CODE_OF[kind]}", b"", if_absent=True)
-    return TOASTS[kind], keyboard(tid, chosen=kind)
+    # The avatar's forecast of this rating, written before the card went out (`note_guess`).
+    guess = str(ticket.get("guess", ""))
+    said = f". My guess was {guess}." if _GUESS.fullmatch(guess) else ""
+    return TOASTS[kind] + said, keyboard(tid, chosen=kind)
 
 
 # ---- the job's side again: taps into the library ------------------------------------------------

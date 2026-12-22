@@ -6,11 +6,13 @@ comes out of the far end. This module counts what passed each step, over the las
 last seven, and says when nothing was sent, with the reason as far as the records show it.
 
 Three things use it. The digest and the chat brief show the counts (`lines`), so a day with
-nothing sent is the first thing he reads. The audit turns silence into a problem, which is
-pushed once when it appears (`silence`):
+nothing sent is the first thing he reads; under them stands how the avatar's own forecasts of
+his ratings have done (tailwag.py). The audit turns silence into a problem, which is pushed
+once when it appears (`silence`):
 
 * nothing was sent to him in the last day, and
-* nothing was sent to him and nothing was posted in public for three days.
+* nothing was sent to him and nothing was posted in public for three days, and
+* the notebook is on, the owner has not stopped it, and nothing was posted there for three days.
 
 Everything is read from the library. A delivery run that sends nothing leaves no trace there,
 so the delivery job keeps its own short account of its runs in the bucket and the scout job
@@ -32,6 +34,7 @@ from typing import Any
 
 from .errtext import plain
 from .library import Library, on_trial
+from .tailwag import line as forecast_line
 
 DAY = timedelta(days=1)
 WEEK = timedelta(days=7)
@@ -41,6 +44,7 @@ SILENT_AFTER = timedelta(days=3)  # nothing sent and nothing posted for this lon
 # slack "a day" is the next daily run and "three days" the third, not the one after.
 SLACK = timedelta(hours=1)
 DELIVERY_CURSOR = "flow:delivery"  # the delivery job's recent runs, as JSON (job.py fills it)
+NOTEBOOK_CURSOR = "flow:notebook_on_since"  # set by the notebook job; empty while it is off
 WATCH_CURSOR = "flow:watching_since"  # when the scout job first looked for silence
 MAX_REPORTS = 12  # runs kept in the delivery job's account: four days at three runs a day
 _TEXT = 160  # longest reason or error kept from a run
@@ -270,6 +274,9 @@ def lines(lib: Library, now: datetime) -> list[str]:
     if day.sent == 0:
         why = cause([r for _, r in reports(lib, now - DAY)])
         out.append("- Nothing was sent to you in the last day" + (f": {why}." if why else "."))
+    # How its own forecasts of his ratings have done against the base rate (tailwag.py).
+    if forecasts := forecast_line(lib):
+        out.append(f"- {forecasts}")
     return [*out, ""]
 
 
@@ -339,6 +346,20 @@ def delivery_on(
     return None
 
 
+def _notebook_silent(lib: Library, now: datetime, last: datetime | None) -> bool:
+    """Is the notebook on and not stopped, with no post for three days? From 2026-12-19 to 12-22
+    it ran every hour, reported success and posted nothing, and nothing said so."""
+    since = _when(lib.get_cursor(NOTEBOOK_CURSOR) or "")
+    if since is None:
+        return False
+    row = lib.db.execute(
+        "SELECT event FROM notebook_events WHERE event IN ('stop','resume') ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is not None and row["event"] == "stop":
+        return False
+    return now - max(since, last or since) >= SILENT_AFTER - SLACK
+
+
 def silence(lib: Library, now: datetime, *, expected: bool | None = None) -> Silence:
     """The flow for the audit. `expected` is whether delivery is switched on, as far as the
     caller knows (the scout job reads the delivery settings; None when nobody said)."""
@@ -361,6 +382,9 @@ def silence(lib: Library, now: datetime, *, expected: bool | None = None) -> Sil
     ]
     last_post = max((p for p in posts if p is not None), default=None)
     out.lines.append(f"- Last public post (notebook or Moltbook): {_ago(now, last_post)}.")
+
+    if _notebook_silent(lib, now, posts[0]):
+        out.flags.append("Nothing was posted on Bluesky for three days.")
 
     account = reports(lib)
     recent = [(at, r) for at, r in account if at >= now - DAY]

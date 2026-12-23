@@ -9,8 +9,9 @@ Uno only draws what it is sent and reports presses (arduino/touch.c). This file:
 - asks for four taps on crosses, once, to learn how the glass lines up with the picture;
 - shows the finds the avatar sends, one at a time. A tap on a button rates the find; a tap
   anywhere else turns to the next one;
-- goes black while nobody sits in the chair, when the device also has a chair sensor. A tap on
-  the black screen wakes it, in case the sensor missed him.
+- while nobody sits in the chair, when the device also has a chair sensor, cuts the power of the
+  Pi's USB ports, so the Uno, the screen and its light are off (UsbPower). Where it can't do that,
+  the screen goes black instead, and a tap on it wakes it, in case the sensor missed him.
 
 Needs python3-serial, python3-pil, avrdude and a font, which install.sh adds.
 """
@@ -18,6 +19,7 @@ Needs python3-serial, python3-pil, avrdude and a font, which install.sh adds.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -37,6 +39,7 @@ FLASH_TRIES = 3  # per start of the agent
 FETCH_SECONDS = 60
 NOTICE_SECONDS = 1.2
 WAKE_SECONDS = 300  # a tap on the black screen lights it this long
+BOOT_SECONDS = 15  # after its power is back, the Uno shows up on USB well within this
 
 WIDTH, HEIGHT = 320, 240
 BAR, BUTTONS_TOP = 26, 192
@@ -188,6 +191,79 @@ def open_panel() -> Panel:
         flash(port)
         panel = Panel(serial.Serial(port, 115200, timeout=0.1, write_timeout=10))
     raise RuntimeError("the Uno does not run the avatar's program after flashing it")
+
+
+# ---- its power -----------------------------------------------------------------------------------
+
+# The Pis whose four USB sockets share one power switch that Linux can reach: ports 2 to 5 of the
+# hub on the board. Port 1 is the Ethernet chip and is left alone.
+# https://github.com/mvp/uhubctl#raspberry-pi-b2b3b
+SWITCHED = re.compile(r"Raspberry Pi (3 Model B|2 Model B|Model B Plus) Rev")
+ARDUINO = ("2341", "2a03")
+
+
+class UsbPower:
+    """The power of the Pi's USB sockets. They go on and off together, so it is only cut while
+    the Uno is all that is plugged in. install.sh lets this program write the switches."""
+
+    def __init__(self, root: Path = Path("/")) -> None:
+        self._usb = root / "sys/bus/usb/devices"
+        self._ports = [self._usb / f"1-1:1.0/1-1-port{n}/disable" for n in range(2, 6)]
+        try:
+            model = (root / "proc/device-tree/model").read_text()
+        except OSError:
+            model = ""
+        self.usable = SWITCHED.match(model) is not None and all(
+            os.access(p, os.W_OK) for p in self._ports
+        )
+
+    def _only_the_uno(self) -> bool:
+        makers = [
+            (self._usb / f"1-1.{n}/idVendor").read_text().strip()
+            for n in range(2, 6)
+            if (self._usb / f"1-1.{n}").exists()
+        ]
+        return len(makers) == 1 and makers[0] in ARDUINO
+
+    def can_cut(self) -> bool:
+        try:
+            return self.usable and self._only_the_uno()
+        except OSError:  # something was unplugged just now
+            return False
+
+    def off(self) -> None:
+        try:
+            for port in reversed(self._ports):  # the Uno signs off before port 2 cuts the power
+                port.write_text("1")
+        except OSError:
+            self.on()
+            self.usable = False  # from now on the screen goes black instead
+            raise
+
+    def on(self) -> None:
+        for port in self._ports if self.usable else []:
+            try:
+                port.write_text("0")
+            except OSError as exc:  # the others still get theirs
+                print(f"touch: {port} stays as it is, {exc}", file=sys.stderr)
+
+
+def off_while_away(power: UsbPower, chair: Any) -> None:
+    """The Uno and its screen without power until someone sits down, or the sensor stops
+    knowing. The power comes back whatever happens here."""
+    try:
+        power.off()
+        while not chair.lit():
+            time.sleep(0.5)
+    finally:
+        power.on()
+    until = time.monotonic() + BOOT_SECONDS
+    while time.monotonic() < until:
+        try:
+            find_uno()
+            return
+        except Gone:
+            time.sleep(0.2)
 
 
 # ---- where a press is ----------------------------------------------------------------------------
@@ -432,9 +508,16 @@ class Finds:
 # ---- the loop ------------------------------------------------------------------------------------
 
 
-def session(panel: Panel, url: str, stop: threading.Event | None = None, chair: Any = None) -> None:
+def session(
+    panel: Panel,
+    url: str,
+    stop: threading.Event | None = None,
+    chair: Any = None,
+    power: UsbPower | None = None,
+) -> bool:
     """Shows finds and takes taps until the Uno goes away (Gone) or `stop` is set. `chair` is
-    pi_agent's Chair: while it is not lit(), nobody sits there and the screen is black."""
+    pi_agent's Chair: while it is not lit(), nobody sits there. Then this ends with True when
+    `power` can switch the screen off, and otherwise keeps it black."""
     stop = stop or threading.Event()
     saved = HOME / "touch.json"
     try:
@@ -452,6 +535,8 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None, chair: 
         while not stop.is_set():
             away = chair is not None and not chair.lit()
             if away and time.monotonic() >= awake:
+                if power is not None and power.can_cut():
+                    return True
                 if drawn != ("dark",):
                     panel.light(False)
                     panel.fill(0, 0, WIDTH, HEIGHT, (0, 0, 0))
@@ -502,6 +587,7 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None, chair: 
                 time.sleep(NOTICE_SECONDS)
             time.sleep(NOTICE_SECONDS)
             drawn = ()
+        return False
     finally:
         ended.set()
 
@@ -509,14 +595,19 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None, chair: 
 def run(cfg: dict[str, Any], chair: Any = None) -> None:
     """Never returns: a loose cable or a crash here must not stop the sensors."""
     failures = 0
+    power = UsbPower()
     while True:
         try:
+            power.on()  # it may have been left off by a run that was cut short
             panel = open_panel()
             failures = 0
             try:
-                session(panel, str(cfg["url"]), chair=chair)
+                away = session(panel, str(cfg["url"]), chair=chair, power=power)
             finally:
                 panel.close()
+            if away:
+                off_while_away(power, chair)
+                continue
         except Exception as exc:  # noqa: BLE001
             print(f"touch: {type(exc).__name__}: {exc}", file=sys.stderr)
             # An Uno that will not take the program is tried hourly: flash memory wears.

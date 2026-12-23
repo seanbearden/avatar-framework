@@ -70,6 +70,7 @@ CODES = frozenset(RUNGS) | frozenset(PROBS) | frozenset(GRADES) | {RECALL_SHOW}
 ORDER = ("hook", "one", "five", "source")  # the ladder, top to bottom
 MAX_TAPS_PER_SYNC = 500
 MAX_ONE_CHARS = 1500  # about 220 words: a minute at an easy reading pace
+MAX_QUOTE_CHARS = 160  # of a passage shown under a claim
 MAX_FIVE_CHARS = 4000  # one Telegram message
 COIN = 0.25  # what saying 50% every time scores: the number a prediction record has to beat
 _TICKET = re.compile(r"[0-9a-f]{16}")
@@ -102,6 +103,8 @@ class DepthConfig(BaseModel):
     # Under the film, the avatar's own plot of every SpinSAT run behind the card's numbers
     # (labplot.py).
     plot: bool = True
+    # A repository's card carries the avatar's own plot of how its stars arrived (stars.py).
+    star_plot: bool = True
 
 
 class Blobs(Protocol):
@@ -134,17 +137,37 @@ def one_minute(item: Item, vet: dict[str, Any], triage: dict[str, Any], *, link:
     title = _line(item.title, 200)
     lines: list[str] = [title, ""]
     if vet.get("verdict") in VERDICT_LABELS:
-        claims = [_line(c, 300) for c in vet.get("claims") or [] if _line(c, 300)][:3]
+        # Under a claim, the passage the vetter gave for it, when code found that passage in
+        # the text the vetter read (quotes.py). A quote nobody could find is not shown.
+        quotes, found = vet.get("quotes") or [], vet.get("quotes_found") or []
+        claims, backed = [], 0
+        for k, raw in enumerate(vet.get("claims") or []):
+            if not (claim := _line(raw, 300)):
+                continue
+            claims.append(f"• {claim}")
+            quote = _line(quotes[k], MAX_QUOTE_CHARS) if k < len(quotes) else ""
+            if quote and k < len(found) and found[k] is True:
+                more = "…" if len(" ".join(str(quotes[k]).split())) > MAX_QUOTE_CHARS else ""
+                claims.append(f"   In its words: “{quote.rstrip()}{more}”")
+                backed += 1
+            if len([c for c in claims if c.startswith("•")]) == 3:
+                break
         if claims:
-            lines += ["What it claims", *(f"• {c}" for c in claims), ""]
+            lines += ["What it claims", *claims, ""]
+            if found and not backed:
+                lines[-1:] = ["No passage for these was found in the text the vetter read.", ""]
         label = VERDICT_LABELS[str(vet["verdict"])]
         if summary := _line(vet.get("summary"), 600):
             lines += [f"Why “{label}”", summary, ""]
         flags = [_line(f, 300) for f in vet.get("red_flags") or [] if _line(f, 300)][:3]
         if flags:
             lines += ["Doubts", *(f"• {f}" for f in flags), ""]
+        if falsifier := _line(vet.get("falsifier"), 300):
+            lines += [f"Would show it wrong: {falsifier}", ""]
         if testable := _line(vet.get("testable"), 400):
             lines += [f"Could be tested: {testable}", ""]
+        if vet.get("verdict") == "hold" and (waiting := _line(vet.get("waiting_for"), 300)):
+            lines += [f"Held for: {waiting}", ""]
         again = vet.get("second_look")
         if isinstance(again, dict) and again.get("why"):
             lines += [f"A second look, because {_line(again['why'], 200)}.", ""]

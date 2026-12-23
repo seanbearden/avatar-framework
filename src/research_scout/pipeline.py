@@ -290,25 +290,36 @@ def _vetting_picks(
     pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
     ranked = [i for i in pool if scores[i.id] >= vet.min_triage_score]
     ranked.sort(key=lambda i: (-scores[i.id], i.id))
-    above = ranked[: vet.max_items]
+    # The slots are a day's, not a run's: what an earlier run of the same day already vetted
+    # comes off them, so a scout run started by hand between two nightly ones adds the new
+    # items to the library without paying for a second day of vetting.
+    used: dict[str, int] = {}
+    if vet.slot_hours > 0:
+        used = library.vetted_since(vet.name, vet.clock() - timedelta(hours=vet.slot_hours))
+    max_items = max(0, vet.max_items - used.get("threshold", 0))
+    above = ranked[:max_items]
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
     peers.sort(key=lambda i: (i.published, i.id))
     peers = fair_share(
-        peers, peer_of, getattr(vet, "peer_items", 0), PEERS_MAX_VET_PER_PEER_PER_RUN
+        peers,
+        peer_of,
+        max(0, getattr(vet, "peer_items", 0) - used.get("peer", 0)),
+        PEERS_MAX_VET_PER_PEER_PER_RUN,
     )
     taken |= {i.id for i in peers}
     below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
     below.sort(key=lambda i: i.id)
     rng = random.Random(f"vet:{run_id}")
-    explore = rng.sample(below, min(vet.explore_items, len(below)))
+    n_explore = max(0, vet.explore_items - used.get("exploration", 0))
+    explore = rng.sample(below, min(n_explore, len(below)))
     picks = (
         [(i, scores[i.id], "threshold") for i in above]
         + [(i, scores[i.id], "peer") for i in peers]
         + [(i, scores[i.id], "exploration") for i in explore]
     )
-    spare = [(i, scores[i.id], "threshold") for i in ranked[vet.max_items :] if i.id not in taken]
-    return picks, spare[: vet.max_items]
+    spare = [(i, scores[i.id], "threshold") for i in ranked[max_items:] if i.id not in taken]
+    return picks, spare[:max_items]
 
 
 def select_for_vetting(

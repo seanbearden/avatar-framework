@@ -445,6 +445,15 @@ class Library:
                 ),
             )
 
+    def vetted_since(self, to_judge: str, since: datetime) -> dict[str, int]:
+        """Paid escalations to this judge since a time, by reason: the slots already used."""
+        rows = self.db.execute(
+            "SELECT reason, COUNT(*) FROM escalations WHERE to_judge = ? AND ts >= ? "
+            "AND outcome = 'judged' GROUP BY reason",
+            (to_judge, since.astimezone(UTC).isoformat()),
+        )
+        return {r[0]: int(r[1]) for r in rows}
+
     def evidence_waits(self, item_id: str, to_version: str) -> int:
         """How many runs this item has already waited for evidence that could not be fetched."""
         row = self.db.execute(

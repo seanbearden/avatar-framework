@@ -308,6 +308,7 @@ class VetJudge:
         held: Any = None,
         allowance: Any = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        slot_hours: float = 0.0,
     ) -> None:
         self.ledger = ledger
         self.model_id = model_id
@@ -322,6 +323,8 @@ class VetJudge:
         # allowance.AllowanceConfig: the extra looks his useful ratings earn
         self.allowance = allowance
         self.clock = clock
+        # The slots above are per this many hours, not per run (pipeline.py). 0: per run.
+        self.slot_hours = slot_hours
         self.version = f"{PROMPT_VERSION}:{model_id}"
         kwargs: dict[str, Any] = {"include_raw": True}
         if structured_method:

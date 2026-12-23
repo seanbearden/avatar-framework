@@ -74,6 +74,9 @@ class VettingConfig(ModelSpec):
     # The slots are what limits vetting; they are filled by rank from everything at or over
     # the floor (config/models.yaml says why).
     max_items_per_run: int = Field(default=20, ge=1, le=100)
+    # The slots (ranked, peer and exploration) are per this many hours: a second run inside
+    # them gets only what the first left. 20, not 24, so the nightly run always has its own.
+    slot_hours: float = Field(default=20.0, ge=0.0, le=48.0)
     min_triage_score: float = Field(default=0.1, ge=0.0, le=1.0)
     explore_items: int = Field(default=1, ge=0, le=20)
     fetch_readme: bool = True
@@ -232,4 +235,5 @@ def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
         structured_method="json_schema" if anthropic_format(v) else None,
         held=v.held,
         allowance=v.allowance,
+        slot_hours=v.slot_hours,
     )

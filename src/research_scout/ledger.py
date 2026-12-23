@@ -11,6 +11,8 @@ Prices are Anthropic first-party list prices in USD per million tokens (input, o
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -114,6 +116,8 @@ class Ledger:
     run_id: str
     now: datetime = field(default_factory=lambda: datetime.now(UTC))
     job_spent: float = 0.0
+    # Inside `within`: where job_spent may not go past.
+    purse_ends: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         learn_prices(self.library.model_prices())
@@ -125,11 +129,26 @@ class Ledger:
 
     def headroom(self) -> float:
         day, month = self._spent()
-        return min(
+        room = min(
             self.caps.usd_per_job - self.job_spent,
             self.caps.usd_per_day - day,
             self.caps.usd_per_month - month,
         )
+        return room if self.purse_ends is None else min(room, self.purse_ends - self.job_spent)
+
+    @contextmanager
+    def within(self, usd: float) -> Iterator[None]:
+        """A purse inside the caps. A call made in here may start only if its worst case also
+        fits under what is left of `usd`, counting what the calls in here have cost so far. It
+        can only narrow the room: every cap holds as before, and so does a purse around this
+        one."""
+        outer = self.purse_ends
+        ends = self.job_spent + max(0.0, usd)
+        self.purse_ends = ends if outer is None else min(outer, ends)
+        try:
+            yield
+        finally:
+            self.purse_ends = outer
 
     def authorize(self, model: str, prompt: str, max_tokens: int) -> float:
         """Return the worst-case cost, or raise BudgetExceeded if it does not fit."""

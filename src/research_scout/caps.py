@@ -52,6 +52,12 @@ def effective_caps(
     )
 
 
+# The exploration allowance (docs/want.md, allowance.py): extra vetting calls that the owner's useful
+# ratings earn the avatar. The rule that says how much it earns is config; these say how much
+# that can ever be. Config can lower them; only a reviewed commit raises them.
+ALLOWANCE_MAX_USD_PER_WEEK = 2.00  # inside the $6/day and $80/month above, never on top
+ALLOWANCE_MAX_LOOKS_PER_RUN = 30
+
 # Other agents (docs/peers.md). This lane makes no model calls and never pays anyone, so its
 # limits are on traffic, not dollars. Config can lower them; only a reviewed commit raises them.
 PEERS_MAX_EXCHANGES_PER_DAY = 20  # messages we start, across every agent

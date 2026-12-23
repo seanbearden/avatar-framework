@@ -199,6 +199,7 @@ class VetJudge:
         record_fn: Callable[[Item], str] | None = None,
         structured_method: str | None = "json_schema",
         held: Any = None,
+        allowance: Any = None,
     ) -> None:
         self.ledger = ledger
         self.model_id = model_id
@@ -210,6 +211,8 @@ class VetJudge:
         self.detail_fn = detail_fn
         self.record_fn = record_fn
         self.held = held  # held.HeldConfig: how the pile of "hold" verdicts is worked
+        # allowance.AllowanceConfig: the extra looks his useful ratings earn
+        self.allowance = allowance
         self.version = f"{PROMPT_VERSION}:{model_id}"
         kwargs: dict[str, Any] = {"include_raw": True}
         if structured_method:

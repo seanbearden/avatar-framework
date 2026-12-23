@@ -7,8 +7,8 @@ last seven, and says when nothing was sent, with the reason as far as the record
 
 Three things use it. The digest and the chat brief show the counts (`lines`), so a day with
 nothing sent is the first thing he reads; under them stands how the avatar's own forecasts of
-his ratings have done (tailwag.py). The audit turns silence into a problem, which is pushed
-once when it appears (`silence`):
+his ratings have done (tailwag.py) and last week's scoreboard (scoreboard.py). The audit turns
+silence into a problem, which is pushed once when it appears (`silence`):
 
 * nothing was sent to him in the last day, and
 * nothing was sent to him and nothing was posted in public for three days, and
@@ -32,8 +32,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .allowance import line as allowance_line
 from .errtext import plain
 from .library import Library, on_trial
+from .scoreboard import line as scoreboard_line
+from .shares import line as shares_line
 from .tailwag import line as forecast_line
 
 DAY = timedelta(days=1)
@@ -277,6 +280,16 @@ def lines(lib: Library, now: datetime) -> list[str]:
     # How its own forecasts of his ratings have done against the base rate (tailwag.py).
     if forecasts := forecast_line(lib):
         out.append(f"- {forecasts}")
+    # What each lane did with the slots of his attention it took, last week (scoreboard.py).
+    if board := scoreboard_line(lib, now):
+        out.append(f"- {board}")
+    # What the lanes' records then did to the order of the feed (shares.py).
+    if weights := shares_line(lib, now):
+        out.append(f"- {weights}")
+    # What his useful ratings earned it in dollars, and the looks that has paid for
+    # (allowance.py).
+    if dollars := allowance_line(lib, now):
+        out.append(f"- {dollars}")
     return [*out, ""]
 
 

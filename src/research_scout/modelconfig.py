@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .allowance import AllowanceConfig
 from .held import HeldConfig
 from .settings import load_yaml
 
@@ -92,6 +93,9 @@ class VettingConfig(ModelSpec):
     # What happens to a "hold" afterwards: free looks for new evidence, a second look when
     # there is some, and an end after so many days (held.py).
     held: HeldConfig = Field(default_factory=HeldConfig)
+    # What his useful ratings earn it: a weekly allowance for extra vetting calls, each in
+    # the lane where it may be worth most (allowance.py).
+    allowance: AllowanceConfig = Field(default_factory=AllowanceConfig)
 
 
 class ModelConfig(BaseModel):
@@ -227,4 +231,5 @@ def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
         record_fn=source_record_fn(v),
         structured_method="json_schema" if anthropic_format(v) else None,
         held=v.held,
+        allowance=v.allowance,
     )

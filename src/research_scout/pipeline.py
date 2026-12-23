@@ -2,9 +2,10 @@
 
     START -> fetch -> store -> judge -+-> END                      (no paid judges configured)
                                       +-> triage -+-> END          (triage only)
-                                                  +-> vet -> held -> END
+                                                  +-> vet -> held -> looks -> END
                                                       (escalation to a dearer model, then the
-                                                       pile of what it called promising but thin)
+                                                       pile of what it called promising but thin,
+                                                       then the looks his ratings earned)
 
 Free work is the trunk; each paid step is a branch that exists only when it was configured for
 this run. A later step (a sandbox that runs code, delivery) slots in the same way.
@@ -22,6 +23,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from . import allowance
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
 from .held import work_held
 from .interests import InterestModel
@@ -58,6 +60,7 @@ class ScoutState(TypedDict, total=False):
     triage: dict[str, Any]
     vet: dict[str, Any]
     held: dict[str, Any]
+    looks: dict[str, Any]
 
 
 def since_for(library: Library, source: str, now: datetime, lookback: timedelta) -> datetime:
@@ -171,7 +174,30 @@ def build_graph(
     # second look only where there is some (held.py).
     g.add_node("held", held_node)
     g.add_edge("vet", "held")
-    g.add_edge("held", END)
+
+    def looks_node(state: ScoutState) -> ScoutState:
+        assert triage is not None and vet is not None
+        try:
+            return {
+                "looks": allowance.spend(
+                    library,
+                    vet,
+                    triage,
+                    interests,
+                    run_id,
+                    now=now,
+                    skip_sources={PEER_SOURCE},
+                    time_left=time_left,
+                )
+            }
+        except Exception as exc:  # noqa: BLE001 - the looks never fail the scout run
+            return {"looks": {"error": f"{type(exc).__name__}: {exc}"[:300]}}
+
+    # The looks his useful ratings earned (allowance.py) come last, so that no other step of
+    # the run has less time or less room under the caps because of them.
+    g.add_node("looks", looks_node)
+    g.add_edge("held", "looks")
+    g.add_edge("looks", END)
     return g.compile()
 
 
@@ -355,8 +381,8 @@ def run_scout(
     vet: VetJudge | None = None,
     time_left: Callable[[], float | None] | None = None,
 ) -> dict[str, Any]:
-    """One scout run. `time_left` tells the optional last step (the held pile) how many
-    seconds the calling job can still spare; None means no limit."""
+    """One scout run. `time_left` tells the optional last steps (the held pile, the earned
+    looks) how many seconds the calling job can still spare; None means no limit."""
     config = {
         "sources": {s.name: s.version for s in sources},
         "judges": {j.name: j.version for j in judges},
@@ -396,6 +422,7 @@ def run_scout(
         "triage": state.get("triage"),
         "vet": state.get("vet"),
         "held": state.get("held"),
+        "looks": state.get("looks"),
     }
     status = "ok" if not summary["errors"] else "partial"
     library.finish_run(run_id, status, summary)

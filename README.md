@@ -23,6 +23,7 @@ Pull requests here are read, but changes are made upstream and arrive in the nex
 - `tests/test_collector.py`
 - `tests/test_errtext.py`
 - `tests/test_legacy.py`
+- `tests/test_openrouter_key.py`
 - `tests/test_public_layer_gitleaks.py`
 
 ## Run the tests

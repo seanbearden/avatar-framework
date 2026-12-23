@@ -63,6 +63,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "box": frozenset({"enabled", "public_url"}),
     "reader": frozenset({"enabled", "public_url"}),
     "netwatch": frozenset({"enabled"}),
+    "display": frozenset({"enabled"}),
     "timesaver": frozenset({"enabled", "public_url"}),
     "presence": frozenset({"enabled", "public_url"}),
     "vision": frozenset({"enabled"}),

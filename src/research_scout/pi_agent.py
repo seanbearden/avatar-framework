@@ -105,6 +105,7 @@ class Chair:
         self._seen = 0.0  # when someone was last there
         self._sitting = False
         self._sit = ""
+        self._since = 0.0  # when this sitting began
 
     def feed(self, metres: float | None) -> None:
         now = self.clock()
@@ -124,6 +125,7 @@ class Chair:
             if not self._sitting:
                 if not self._sit or now - self._seen > SAME_SIT_SECONDS:
                     self._sit = uuid.uuid4().hex[:12]
+                    self._since = now
                 self._sitting = True
                 self.changed.set()
             self._seen = now
@@ -150,6 +152,13 @@ class Chair:
         """What the avatar is told: this sitting's own name, "away", or nothing when not known."""
         with self._lock:
             return "" if not self._known() else self._sit if self._sitting else "away"
+
+    def minutes(self) -> int | None:
+        """How long he has been sitting, or None when nobody is known to sit there."""
+        with self._lock:
+            if not self._known() or not self._sitting:
+                return None
+            return int((self.clock() - self._since) // 60)
 
     def metres(self) -> float | None:
         with self._lock:
@@ -393,26 +402,60 @@ def screen_font() -> Any:
     return ImageFont.load_default()
 
 
-def told(data: bytes, chair: Chair | None) -> str:
-    """The text in the avatar's answer. The answer also carries the distance under which the
-    chair is taken, once that is known."""
+def face(offset: int, minutes: int | None, now: float) -> tuple[str, str]:
+    """The clock's two parts: how long he has been sitting (the date until that is known), and
+    the time. `offset` is his from UTC, so the Pi's own time zone does not matter."""
+    t = time.gmtime(now + offset)
+    clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d}"
+    if minutes is None:
+        return time.strftime("%a, %b ", t) + str(t.tm_mday), clock
+    hours, rest = divmod(minutes, 60)
+    return f"Sitting {hours} h {rest:02d} min" if hours else f"Sitting {rest} min", clock
+
+
+def draw_clock(device: Any, top: str, clock: str, shift: int = 0) -> None:
+    from luma.core.render import canvas
+
+    big = clock_font()
+    left, up, right, down = big.getbbox(clock)
+    x = max(0, (device.width - 4 - (right - left)) // 2) - left + shift
+    with canvas(device) as d:
+        d.text((shift, line_top(0)), top, fill="white", font=screen_font())
+        d.text(
+            (x, 16 + (device.height - 16 - (down - up)) // 2 - up), clock, fill="white", font=big
+        )
+
+
+def clock_font() -> Any:
+    from PIL import ImageFont
+
+    try:
+        return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
+    except OSError:
+        return ImageFont.load_default(40)
+
+
+def told(data: bytes, chair: Chair | None) -> tuple[str, int | None]:
+    """The text in the avatar's answer, and his offset from UTC when the screen is a clock. The
+    answer also carries the distance under which the chair is taken, once that is known."""
     raw = data.decode("ascii", "replace")
     try:
         got = json.loads(raw)
     except ValueError:
-        return raw  # an older service sends the text alone
+        return raw, None  # an older service sends the text alone
     if not isinstance(got, dict):
-        return raw
+        return raw, None
     if chair is not None:
         cut = got.get("cut")
         chair.learn(float(cut) if isinstance(cut, int | float) and 0.05 < cut < 4 else None)
-    return str(got.get("text") or "")
+    clock = got.get("clock")
+    return str(got.get("text") or ""), clock if isinstance(clock, int) else None
 
 
 def screen_loop(
     cfg: dict[str, Any], device: Any = None, rounds: int | None = None, chair: Chair | None = None
 ) -> None:
-    """Shows the avatar's text until the process ends. The last text stays up while the network
+    """Shows the avatar's text, or the clock, until the process ends. The last text stays up while the network
     is down. The picture moves by a pixel now and then, so a still text does not burn in. With a
     chair to look at, the screen is dark while nobody sits there."""
     if device is None:
@@ -424,6 +467,7 @@ def screen_loop(
     margin, height = 4, 12  # room for the shift; one line of the built-in font
     font = screen_font()
     text, n, dark = "Hello. Connecting...", 0, False
+    offset: int | None = None
 
     def measure(words: str) -> float:
         # In one-bit mode, as it is drawn: letters are wider there than in smooth text.
@@ -441,7 +485,7 @@ def screen_loop(
             chair.changed.clear()
         sit = chair.sit() if chair is not None else ""
         try:
-            text = told(_get(f"{cfg['url']}?v=2&sit={sit}"), chair)
+            text, offset = told(_get(f"{cfg['url']}?v=3&sit={sit}"), chair)
         except Exception as exc:  # noqa: BLE001 - keep the last text and try again
             print(f"screen text: {type(exc).__name__}: {exc}", file=sys.stderr)
         n += 1
@@ -451,12 +495,19 @@ def screen_loop(
                 dark = True
             rest(SCREEN_SECONDS)
             continue
-        shown = pages(text, device.width - margin, device.height // height, measure)
+        ticking = offset is not None and not text
+        shown = [""] if ticking else pages(
+            text, device.width - margin, device.height // height, measure
+        )  # fmt: skip
         until = time.monotonic() + SCREEN_SECONDS
         moved = False
         while not moved:
             for page in shown:  # every page once, even when that takes longer than a fetch
-                draw(device, page, n % margin)
+                if ticking and offset is not None:
+                    minutes = chair.minutes() if chair is not None else None
+                    draw_clock(device, *face(offset, minutes, time.time()), n % margin)
+                else:
+                    draw(device, page, n % margin)
                 if dark:  # drawn first, so the old text never flashes up
                     device.show()
                     dark = False

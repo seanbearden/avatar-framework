@@ -11,7 +11,12 @@ generated here from the seed, SpinSAT runs with an empty environment, and every 
 gives is checked here against the formula before it is reported. The limits below are this
 file's own: a job outside them is refused whatever the server says.
 
-Every six hours it reads the manifest: when the version changed, it fetches the files the
+A box with a night (docs/box.md, "A box that works at night") runs several jobs at once
+between its hours, then writes the time it wants to wake to sleep-until. A root helper that
+install.sh put there, with limits of its own, sets the clock alarm and switches the box off.
+This file has no power over the machine itself.
+
+Every six hours, and at each start, it reads the manifest: when the version changed, it fetches the files the
 manifest lists, checks each SHA-256, replaces them and exits, and systemd starts the new
 version. Standard library only.
 """
@@ -28,8 +33,12 @@ import sys
 import tempfile
 import time
 import urllib.request
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 try:  # on the box the generator is a file beside this one
     import lab_worker  # type: ignore[import-not-found]
@@ -41,12 +50,17 @@ UPDATE_SECONDS = 6 * 3600
 IDLE_SECONDS = 600
 USER_AGENT = "avatar-box-agent"
 STATE = "state.json"
+SLEEP_FILE = "sleep-until"  # read and removed by the root helper (box.py, SLEEP)
+AWAKE_SECONDS = 1800  # after a start, by day too, it stays up this long so it can be reached
+OVERRUN_S = 30.0  # how long past its limit a solve is given before it is stopped
 
 # This file's own limits. The server's are the same or tighter (box.py; a test keeps them in
 # step), but nothing the server sends can widen these.
 MAX_N = 5000
 MAX_SOLVE_S = 3600.0
 MAX_INSTANCES = 20
+MAX_WORKERS = 8
+MAX_NIGHT_HOURS = 16.0
 FAMILIES = ("uniform", "planted")
 # SpinSAT settings a job may name. Only these arguments ever reach the command line.
 VARIANTS: dict[str, tuple[str, ...]] = {
@@ -79,13 +93,25 @@ def machine() -> dict[str, Any]:
                 break
     except OSError:
         cpu = platform.processor()[:80]
-    return {
+    if not cpu:  # an ARM board names itself here instead
+        try:
+            raw = Path("/proc/device-tree/model").read_bytes()
+            cpu = raw.decode("utf-8", "replace").strip("\0 \n")[:80]
+        except OSError:
+            pass
+    out: dict[str, Any] = {
         "cpu": cpu,
         "arch": platform.machine()[:20],
         "cores": os.cpu_count() or 0,
         "system": f"{platform.system()} {platform.release()}"[:60],
         "python": platform.python_version(),
     }
+    try:  # a hot processor slows itself down, which changes the seconds
+        milli = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text(encoding="utf-8"))
+        out["temp_c"] = round(milli / 1000)
+    except (OSError, ValueError):
+        pass
+    return out
 
 
 def check_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -163,7 +189,7 @@ def run_job(job: dict[str, Any], binary: str) -> dict[str, Any]:
                 text = _run(
                     [binary, "--timeout", str(job["timeout_s"]), "--seed",
                      str(job["seed"] * 1000 + k), *VARIANTS[job["variant"]], str(cnf)],
-                    job["timeout_s"] + 30, tmp,
+                    job["timeout_s"] + OVERRUN_S, tmp,
                 )  # fmt: skip
             except subprocess.TimeoutExpired:
                 text = ""
@@ -243,30 +269,173 @@ def save_state(state: dict[str, Any]) -> None:
     tmp.replace(HOME / STATE)
 
 
-def work(cfg: dict[str, Any], *, stop_after: int | None = None) -> int:
-    """Run the jobs of the current batch not yet done; post each result as it finishes.
-    Returns how many ran."""
-    listed = json.loads(_get(cfg["jobs_url"]))
+def check_night(raw: Any) -> dict[str, Any] | None:
+    """The hours this box works, or None for a box that works around the clock. Raises
+    ValueError when they are not hours this file accepts."""
+    if raw is None:
+        return None
+    start, hours, workers = str(raw["start"]), float(raw["hours"]), int(raw["workers"])
+    datetime.strptime(start, "%H:%M")
+    ZoneInfo(str(raw["zone"]))
+    if not 1 <= hours <= MAX_NIGHT_HOURS:
+        raise ValueError(f"night hours {hours}")
+    if not 1 <= workers <= MAX_WORKERS:
+        raise ValueError(f"workers {workers}")
+    return {"start": start, "hours": hours, "workers": workers, "zone": str(raw["zone"])}
+
+
+def night_at(night: dict[str, Any], now: float) -> tuple[float | None, float]:
+    """(when the running night ends, or None by day; when the next night starts). Nights
+    start by the wall clock of their own time zone, whatever the box's is set to."""
+    zone = ZoneInfo(night["zone"])
+    hour, minute = map(int, night["start"].split(":"))
+    today = datetime.fromtimestamp(now, zone)
+    starts = [
+        (today + timedelta(days=d))
+        .replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+        .timestamp()
+        for d in (-1, 0, 1, 2)
+    ]
+    ends = [t + night["hours"] * 3600 for t in starts if t <= now < t + night["hours"] * 3600]
+    return (max(ends) if ends else None), min(t for t in starts if t > now)
+
+
+def longest_s(job: Any) -> float:
+    """The longest a job can take. 0 for one that is not a job: it is refused at once."""
+    try:
+        good = check_job(job)
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+    return float(good["instances"] * (good["timeout_s"] + OVERRUN_S))
+
+
+def _attempt(job: dict[str, Any], binary: str) -> dict[str, Any]:
+    try:
+        out = run_job(job, binary)
+    except Exception as exc:  # noqa: BLE001 - a refused or failed job is reported, not retried
+        out = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    return out | {"machine": machine()}
+
+
+def _post_patiently(url: str, body: dict[str, Any]) -> None:
+    """Half an hour of solving is not lost to a minute without Wi-Fi."""
+    for pause in (15, 60, 180):
+        try:
+            return post(url, body)
+        except OSError as exc:
+            print(f"post: {type(exc).__name__}: {exc}", file=sys.stderr)
+            time.sleep(pause)
+    post(url, body)
+
+
+def fetch(cfg: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = json.loads(_get(cfg["jobs_url"]))
+    return out
+
+
+def work(
+    cfg: dict[str, Any],
+    *,
+    stop_after: int | None = None,
+    workers: int = 1,
+    until: float | None = None,
+    listed: dict[str, Any] | None = None,
+) -> int:
+    """Run the jobs of the current batch not yet done, `workers` at a time, and post each
+    result as it finishes. Returns how many ran. With `until`, a job starts only when it
+    would end by then at its very longest, so no job is cut off and none is dropped for
+    being slow: which formulas get run never depends on how hard they turn out to be."""
+    listed = listed if listed is not None else fetch(cfg)
     batch, jobs = str(listed.get("batch", "")), listed.get("jobs", [])
     state = load_state()
     if state.get("batch") != batch:
-        state = {"batch": batch, "done": []}
+        state |= {"batch": batch, "done": []}
+    todo = [
+        (str(job["id"]), job)
+        for job in (jobs if isinstance(jobs, list) else [])
+        if isinstance(job, dict) and job.get("id") and str(job["id"]) not in state["done"]
+    ][:stop_after]
     ran = 0
-    for job in jobs if isinstance(jobs, list) else []:
-        jid = str(job.get("id", "")) if isinstance(job, dict) else ""
-        if not jid or jid in state["done"]:
-            continue
-        body: dict[str, Any] = {"batch": batch, "job_id": jid, "machine": machine()}
-        try:
-            body |= run_job(job, cfg["spinsat"])
-        except Exception as exc:  # noqa: BLE001 - a refused or failed job is reported, not retried
-            body["error"] = f"{type(exc).__name__}: {exc}"[:300]
-        post(cfg["report_url"], body)
-        state["done"].append(jid)
-        save_state(state)
-        ran += 1
-        if stop_after is not None and ran >= stop_after:
-            break
+    running: dict[Future[dict[str, Any]], str] = {}
+    failed: Exception | None = None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while True:
+            while todo and len(running) < workers and failed is None:
+                if until is not None and time.time() + longest_s(todo[0][1]) > until:
+                    todo = []
+                    break
+                jid, job = todo.pop(0)
+                running[pool.submit(_attempt, job, cfg["spinsat"])] = jid
+            if not running:
+                break
+            for done in wait(running, return_when=FIRST_COMPLETED).done:
+                jid = running.pop(done)
+                try:
+                    _post_patiently(
+                        cfg["report_url"], {"batch": batch, "job_id": jid} | done.result()
+                    )
+                except Exception as exc:  # noqa: BLE001 - let the others finish, then say so
+                    failed = exc
+                    continue
+                state["done"].append(jid)
+                save_state(state)
+                ran += 1
+    if failed is not None:
+        raise failed
+    return ran
+
+
+def _uptime() -> float:
+    try:
+        return float(Path("/proc/uptime").read_text(encoding="ascii").split()[0])
+    except (OSError, ValueError):
+        return 0.0
+
+
+def ask_to_sleep(wake: float) -> bool:
+    """Leave the wake time for the root helper. Not in the first half hour after a start, so
+    a box someone switched on by hand stays up long enough to reach."""
+    if _uptime() < AWAKE_SECONDS:
+        return False
+    tmp = HOME / f".{SLEEP_FILE}.new"
+    tmp.write_text(f"{int(wake)}\n", encoding="ascii")
+    tmp.replace(HOME / SLEEP_FILE)
+    return True
+
+
+def night_turn(cfg: dict[str, Any], *, clock: Callable[[], float] = time.time) -> int | None:
+    """One turn of a box that works at night; None when this box has no night. By night it
+    runs what fits, by day nothing, except one job right after setup so the avatar can say
+    the box works. With nothing left to run it asks to be switched off until the next night."""
+    state = load_state()
+    listed: dict[str, Any] | None = None
+    try:
+        listed = fetch(cfg)
+        night = check_night(listed.get("night"))
+        if state.get("night") != night:
+            state["night"] = night
+            save_state(state)
+    except Exception as exc:  # noqa: BLE001 - offline by day it still switches off
+        print(f"jobs: {type(exc).__name__}: {exc}", file=sys.stderr)
+        listed, night = None, state.get("night")
+    if night is None:
+        return None if listed is not None else 0
+    end, _ = night_at(night, clock())
+    ran = 0
+    try:
+        if listed is not None and not state.get("proved"):
+            ran = work(cfg, stop_after=1, listed=listed)
+            if ran:
+                save_state(load_state() | {"proved": True})
+        elif listed is not None and end is not None:
+            cores = min(night["workers"], os.cpu_count() or 1)
+            ran = work(cfg, workers=cores, until=end, listed=listed)
+    except Exception:
+        if end is None:  # a day it cannot report in is not a reason to stay on
+            ask_to_sleep(night_at(night, clock())[1])
+        raise
+    if not ran and (listed is not None or end is None):
+        ask_to_sleep(night_at(night, clock())[1])
     return ran
 
 
@@ -282,7 +451,9 @@ def main() -> int:
             except Exception as exc:  # noqa: BLE001 - keep working on the old version
                 print(f"update: {type(exc).__name__}: {exc}", file=sys.stderr)
         try:
-            ran = work(cfg, stop_after=1)  # one job, then look at the update clock again
+            ran = night_turn(cfg)
+            if ran is None:
+                ran = work(cfg, stop_after=1)  # one job, then look at the update clock again
         except Exception as exc:  # noqa: BLE001 - try again later
             print(f"work: {type(exc).__name__}: {exc}", file=sys.stderr)
             ran = 0

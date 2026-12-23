@@ -7,8 +7,9 @@ Uno only draws what it is sent and reports presses (arduino/touch.c). This file:
 
 - puts touch.hex on the Uno when it does not answer as the avatar's screen (avrdude);
 - asks for four taps on crosses, once, to learn how the glass lines up with the picture;
-- shows the finds the avatar sends, one at a time. A tap on a button rates the find; a tap
-  anywhere else turns to the next one;
+- shows what the avatar sends: a home page of colored tiles, each with a list behind it, and the
+  finds one at a time. A tap on a button there rates the find; a tap on its text turns to the next
+  one. The most any other tap does is have a pull request's link sent to the owner;
 - while nobody sits in the chair, when the device also has a chair sensor, cuts the power of the
   Pi's USB ports, so the Uno, the screen and its light are off (UsbPower). Where it can't do that,
   the screen goes black instead, and a tap on it wakes it, in case the sensor missed him.
@@ -51,6 +52,16 @@ BUTTONS = [
     ("Knew it", "knew_it", (34, 74, 132)),
 ]
 NOTED = {"useful": "Noted: useful", "not_useful": "Noted: not useful", "knew_it": "Noted: you knew it"}  # fmt: skip
+HOME_BAR = "< Home  "
+HOME_SECONDS = 180  # nobody touched it for this long: back to the home page
+COLOURS = {
+    "green": (22, 110, 62), "violet": (92, 62, 150), "teal": (14, 104, 116),
+    "amber": (146, 90, 14), "blue": (34, 78, 146), "slate": (62, 72, 94), "grey": (40, 46, 60),
+}  # fmt: skip
+MARKS = {"good": (48, 178, 100), "warn": (222, 158, 40), "bad": (214, 82, 82), "quiet": (84, 96, 122)}  # fmt: skip
+TILE_W, TILE_H = 101, 101
+TILE_SPOTS = [(4 + 105 * col, 32 + 105 * line) for line in (0, 1) for col in (0, 1, 2)]
+ROWS, ROW_H, FOOT_TOP = 3, 58, 204
 CROSSES = [(30, 30), (290, 60), (150, 210), (240, 180)]  # three to learn from, one to check
 FONTS = "/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf"
 
@@ -377,7 +388,7 @@ def show_bar(panel: Panel, left: str, right: str = "") -> None:
 
 
 def show_card(panel: Panel, card: dict[str, str], place: str) -> None:
-    show_bar(panel, card.get("label", ""), place)
+    show_bar(panel, HOME_BAR + card.get("label", ""), place)
     panel.fill(0, BAR, WIDTH, HEIGHT - BAR, GROUND)
     y = BAR + 8
     title, hook = font(17, bold=True), font(14)
@@ -391,6 +402,48 @@ def show_card(panel: Panel, card: dict[str, str], place: str) -> None:
             write(panel, 8, y, line, hook, SOFT, GROUND)
             y += 18
     show_buttons(panel)
+
+
+def show_tile(panel: Panel, n: int, tile: dict[str, Any]) -> None:
+    x, y = TILE_SPOTS[n]
+    ground = COLOURS.get(str(tile.get("colour")), COLOURS["grey"])
+    panel.fill(x, y, TILE_W, TILE_H, ground)
+    room = TILE_W - 12
+    small, label = font(11), str(tile["name"])
+    name = next((f for f in (font(12, True), font(11, True)) if f.getlength(label) <= room), small)
+    write(panel, x + 6, y + 6, wrap(label, room, 1, name.getlength)[0], name, INK, ground)
+    big = str(tile.get("big", ""))
+    size = next((s for s in (30, 26, 22, 18, 15) if font(s, bold=True).getlength(big) <= room), 12)
+    write(panel, x + 6, y + 26 + (30 - size) // 2, big, font(size, bold=True), INK, ground)
+    for i, line in enumerate(wrap(str(tile.get("line", "")), room, 2, small.getlength)):
+        write(panel, x + 6, y + 68 + 14 * i, line, small, INK, ground)
+
+
+def tile_at(x: int, y: int) -> int:
+    return min(x * 3 // WIDTH, 2) + (3 if y >= TILE_SPOTS[3][1] - 2 else 0)
+
+
+def show_row(panel: Panel, n: int, row: dict[str, Any]) -> None:
+    y = BAR + 2 + n * ROW_H
+    panel.fill(0, y, WIDTH, ROW_H, GROUND)
+    panel.fill(6, y + 4, 4, ROW_H - 8, MARKS.get(str(row.get("mark")), MARKS["quiet"]))
+    title, sub = font(14, bold=True), font(12)
+    room = WIDTH - 24
+    lines = wrap(str(row.get("title", "")), room, 2, title.getlength)
+    for line in lines:
+        write(panel, 18, y + 3, line, title, INK, GROUND)
+        y += 17
+    for line in wrap(str(row.get("sub", "")), room, 1, sub.getlength):
+        write(panel, 18, y + 4, line, sub, SOFT, GROUND)
+
+
+def show_foot(panel: Panel, more: bool) -> None:
+    face, half = font(15, bold=True), WIDTH // 2
+    panel.fill(0, FOOT_TOP, WIDTH, HEIGHT - FOOT_TOP, GROUND)
+    for x, label in ((0, "Home"), (half, "More")) if more else ((0, "Home"),):
+        w = half if more else WIDTH
+        panel.fill(x + 3, FOOT_TOP, w - 6, HEIGHT - FOOT_TOP - 4, BAR_COLOUR)
+        write(panel, x + 3, FOOT_TOP + 7, label, face, INK, BAR_COLOUR, centre=w - 6)
 
 
 def show_message(panel: Panel, bar: str, *lines: str) -> None:
@@ -450,9 +503,21 @@ def _request(url: str, body: dict[str, str] | None = None) -> bytes:
     return data
 
 
-def fetch(url: str) -> list[dict[str, str]]:
-    got = json.loads(_request(url))["cards"]
-    return [{str(k): str(v) for k, v in c.items()} for c in got if c.get("ticket")]
+def fetch(url: str) -> dict[str, Any]:
+    """The finds to rate and the other pages (board.py)."""
+    got = json.loads(_request(url + "?v=2"))
+    cards = [{str(k): str(v) for k, v in c.items()} for c in got["cards"] if c.get("ticket")]
+    return {"cards": cards, "board": list(got.get("board") or [])}
+
+
+def send_link(url: str, ref: str) -> bool:
+    """Asks the avatar to text the owner the link to a pull request."""
+    try:
+        _request(url, {"open": ref})
+    except OSError as exc:  # urllib's HTTPError is one too
+        print(f"touch: link not sent, {type(exc).__name__}", file=sys.stderr)
+        return False
+    return True
 
 
 def rate(url: str, ticket: str, kind: str) -> bool:
@@ -469,27 +534,28 @@ def rate(url: str, ticket: str, kind: str) -> bool:
     return True
 
 
-class Finds:
-    """The finds to show, refreshed in the background so that a slow network never delays a
+class Feed:
+    """What there is to show, refreshed in the background so that a slow network never delays a
     tap. A find rated here stays away, even when a list fetched just before still has it."""
 
     def __init__(self, url: str) -> None:
         self._url = url
         self._lock = threading.Lock()
         self._cards: list[dict[str, str]] = []
+        self._board: list[dict[str, Any]] = []
         self._rated: set[str] = set()
         self._online: bool | None = None
 
     def refresh(self) -> None:
         try:
-            cards = fetch(self._url)
+            got = fetch(self._url)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            print(f"touch: finds not fetched, {type(exc).__name__}", file=sys.stderr)
+            print(f"touch: nothing fetched, {type(exc).__name__}", file=sys.stderr)
             with self._lock:
                 self._online = False
             return
         with self._lock:
-            self._cards, self._online = cards, True
+            self._cards, self._board, self._online = got["cards"], got["board"], True
 
     def keep_fresh(self, stop: threading.Event) -> None:
         while not stop.is_set():
@@ -500,9 +566,188 @@ class Finds:
         with self._lock:
             self._rated.add(ticket)
 
-    def now(self) -> tuple[list[dict[str, str]], bool | None]:
+    def now(self) -> tuple[list[dict[str, str]], list[dict[str, Any]], bool | None]:
         with self._lock:
-            return [c for c in self._cards if c["ticket"] not in self._rated], self._online
+            cards = [c for c in self._cards if c["ticket"] not in self._rated]
+            return cards, self._board, self._online
+
+
+# ---- the pages -----------------------------------------------------------------------------------
+
+Part = tuple[str, Any, Callable[[], None]]  # its name, what it says, how to draw it
+
+
+class Pages:
+    """Which page is open and what a tap on it does. Home has a tile per subject; behind each is
+    a list, and behind the first the finds with their rating buttons."""
+
+    def __init__(self, panel: Panel, url: str, feed: Feed) -> None:
+        self._panel, self._url, self._feed = panel, url, feed
+        self._open = ""  # the open tile's id; nothing is home
+        self._ticket = ""  # the find on show
+        self._first = 0  # the first row on show
+        self._shown: dict[str, Any] = {}  # what each part of the picture says now
+        self._page: Any = None
+        self._touched = time.monotonic()
+
+    def home(self) -> None:
+        self._open, self._first = "", 0
+
+    def forget(self) -> None:
+        """The picture is gone or spoiled: draw all of it next time."""
+        self._page, self._shown = None, {}
+
+    # -- what is on it --
+
+    def _tiles(self) -> list[dict[str, Any]]:
+        cards, board, _ = self._feed.now()
+        finds = {
+            "id": "finds", "name": "Finds", "colour": "green" if cards else "grey",
+            "big": str(len(cards)), "line": "to rate" if cards else "none to rate",
+        }  # fmt: skip
+        return [finds, *board][: len(TILE_SPOTS)]
+
+    def _tile(self) -> dict[str, Any]:
+        return next((t for t in self._tiles() if t["id"] == self._open), {})
+
+    def _rows(self) -> tuple[list[dict[str, Any]], int]:
+        """The open tile's rows on show, and how many it has in all."""
+        rows = list(self._tile().get("rows") or [])
+        if self._first >= len(rows):  # the list got shorter
+            self._first = 0
+        return rows[self._first : self._first + ROWS], len(rows)
+
+    def _find(self) -> tuple[dict[str, str], int, int]:
+        """The find on show, its place, and how many there are. Only when there are some."""
+        cards, _, _ = self._feed.now()
+        at = next((i for i, c in enumerate(cards) if c["ticket"] == self._ticket), 0)
+        self._ticket = cards[at]["ticket"]
+        return cards[at], at, len(cards)
+
+    # -- drawing --
+
+    def _parts(self) -> tuple[Any, list[Part]]:
+        """The page's name, and its parts from top to bottom."""
+        p = self._panel
+        cards, _, online = self._feed.now()
+        if online is None:
+            return "wait", [("all", "", lambda: show_message(p, "Avatar", "One moment..."))]
+        if not self._open:
+            left = "Avatar" if online else "Avatar: no network, trying again"
+            right = time.strftime("%a, %b ") + str(time.localtime().tm_mday)
+            parts: list[Part] = [("bar", (left, right), lambda: show_bar(p, left, right))]
+            for n, t in enumerate(self._tiles()):
+                want = tuple(str(t.get(k, "")) for k in ("name", "colour", "big", "line"))
+                parts.append((f"tile {n}", want, lambda n=n, t=t: show_tile(p, n, t)))  # type: ignore[misc]
+            return ("home", len(parts)), parts
+        if self._open == "finds":
+            if not cards:
+                return "no finds", [
+                    ("all", "", lambda: show_message(p, HOME_BAR, "You're all caught up."))
+                ]
+            card, at, many = self._find()
+            place = f"{at + 1} of {many}"
+            return "find", [("all", (*card.values(), place), lambda: show_card(p, card, place))]
+        rows, many = self._rows()
+        tile = self._tile()
+        if not rows:
+            text = str(tile.get("empty") or "Nothing here right now.")
+            wrapped = wrap(text, WIDTH - 20, 4, font(16).getlength)
+            return ("empty", self._open), [
+                (
+                    "all",
+                    text,
+                    lambda: show_message(p, f"{HOME_BAR}{tile.get('name', '')}", *wrapped),
+                )
+            ]
+        place = f"{self._first + 1}-{self._first + len(rows)} of {many}" if many > ROWS else ""
+        name = f"{HOME_BAR}{tile['name']}"
+        parts = [("bar", (name, place), lambda: show_bar(p, name, place))]
+        for n, r in enumerate(rows):
+            want = tuple(str(r.get(k, "")) for k in ("title", "sub", "mark"))
+            parts.append((f"row {n}", want, lambda n=n, r=r: show_row(p, n, r)))  # type: ignore[misc]
+        parts.append(("foot", many > ROWS, lambda: show_foot(p, many > ROWS)))
+        return ("list", self._open, self._first, len(rows)), parts
+
+    def draw(self) -> None:
+        """Draws what changed. The Uno takes over a second for a full picture, so a new number
+        costs its own tile only."""
+        if self._open and time.monotonic() - self._touched > HOME_SECONDS:
+            self.home()
+        page, parts = self._parts()
+        if page != self._page:
+            if any(name != "all" for name, _, _ in parts):  # the others clear it themselves
+                self._panel.fill(0, BAR, WIDTH, HEIGHT - BAR, GROUND)
+            self._page, self._shown = page, {}
+        changed = False
+        for name, want, show in parts:
+            if self._shown.get(name) != want:
+                show()
+                self._shown[name] = want
+                changed = True
+        if changed and page[0] != "home":
+            self._panel.presses.clear()  # a tap made while drawing was aimed at the old picture
+
+    # -- taps --
+
+    def tap(self, x: int, y: int) -> None:
+        self._touched = time.monotonic()
+        if self._page in (None, "wait"):
+            return
+        if not self._open:
+            tiles = self._tiles()
+            n = tile_at(x, y)
+            if n < len(tiles):
+                left, top = TILE_SPOTS[n]
+                self._panel.fill(left, top, TILE_W, 4, INK)  # felt at once
+                self._open, self._first = str(tiles[n]["id"]), 0
+            return
+        if y < BAR + 12:  # a finger is wider than the bar
+            self.home()
+        elif self._open == "finds":
+            self._tap_find(x, y)
+        else:
+            self._tap_list(x, y)
+
+    def _tap_find(self, x: int, y: int) -> None:
+        cards, _, _ = self._feed.now()
+        if not cards:
+            self.home()
+            return
+        card, at, many = self._find()
+        after = cards[(at + 1) % many]["ticket"]
+        kind = button_at(x, y)
+        if not kind:
+            self._ticket = after
+            return
+        show_buttons(self._panel, chosen=kind)
+        if rate(self._url, card["ticket"], kind):
+            self._feed.rated(card["ticket"])
+            show_bar(self._panel, NOTED[kind])
+            self._ticket = after
+        else:
+            show_bar(self._panel, "Not saved. Tap again in a moment.")
+            time.sleep(NOTICE_SECONDS)
+        time.sleep(NOTICE_SECONDS)
+        self.forget()
+
+    def _tap_list(self, x: int, y: int) -> None:
+        rows, many = self._rows()
+        n = (y - BAR - 2) // ROW_H
+        if y >= FOOT_TOP - 4 or not rows:
+            if rows and many > ROWS and x >= WIDTH // 2:
+                self._first = self._first + ROWS if self._first + ROWS < many else 0
+            else:
+                self.home()
+        elif n < len(rows) and rows[n].get("open"):
+            show_bar(self._panel, "Sending you its link...")
+            sent = send_link(self._url, str(rows[n]["open"]))
+            show_bar(
+                self._panel,
+                "Its link is in your Telegram." if sent else "Not sent. Try again in a moment.",
+            )
+            time.sleep(2 * NOTICE_SECONDS)
+            self._shown.pop("bar", None)
 
 
 # ---- the loop ------------------------------------------------------------------------------------
@@ -515,7 +760,7 @@ def session(
     chair: Any = None,
     power: UsbPower | None = None,
 ) -> bool:
-    """Shows finds and takes taps until the Uno goes away (Gone) or `stop` is set. `chair` is
+    """Shows the pages and takes taps until the Uno goes away (Gone) or `stop` is set. `chair` is
     pi_agent's Chair: while it is not lit(), nobody sits there. Then this ends with True when
     `power` can switch the screen off, and otherwise keeps it black."""
     stop = stop or threading.Event()
@@ -526,10 +771,10 @@ def session(
     except (OSError, ValueError, TypeError):
         glass = calibrate(panel)
         saved.write_text(json.dumps(glass))
-    finds, ended = Finds(url), threading.Event()
-    threading.Thread(target=finds.keep_fresh, args=(ended,), daemon=True).start()
-    ticket = ""
-    drawn: tuple[str, ...] = ()
+    feed, ended = Feed(url), threading.Event()
+    threading.Thread(target=feed.keep_fresh, args=(ended,), daemon=True).start()
+    pages = Pages(panel, url, feed)
+    dark = False
     awake = 0.0  # until when a tap keeps it lit with nobody in the chair
     try:
         while not stop.is_set():
@@ -537,56 +782,26 @@ def session(
             if away and time.monotonic() >= awake:
                 if power is not None and power.can_cut():
                     return True
-                if drawn != ("dark",):
+                if not dark:
                     panel.light(False)
                     panel.fill(0, 0, WIDTH, HEIGHT, (0, 0, 0))
-                    drawn = ("dark",)
+                    dark = True
+                    pages.home()
+                    pages.forget()
                     panel.presses.clear()
                 if panel.press(0.5) is not None:  # only wakes: he could not see any button
                     awake = time.monotonic() + WAKE_SECONDS
                 continue
-            cards, online = finds.now()
-            tickets = [c["ticket"] for c in cards]
-            at = tickets.index(ticket) if ticket in tickets else 0
-            if cards:
-                card, ticket = cards[at], tickets[at]
-                want = ("card", *card.values(), f"{at + 1} of {len(cards)}")
-            else:
-                want = ("empty", str(online))
-            if want != drawn:
-                if cards:
-                    show_card(panel, card, want[-1])
-                elif online:
-                    show_message(panel, "Avatar", "You're all caught up.")
-                elif online is False:
-                    show_message(panel, "Avatar", "I can't reach the network.", "Trying again.")
-                else:
-                    show_message(panel, "Avatar", "Fetching my finds...")
-                if drawn == ("dark",):  # drawn first, so the old picture never flashes up
-                    panel.light(True)
-                drawn = want
-                panel.presses.clear()  # a tap made while drawing was aimed at the old picture
+            pages.draw()
+            if dark:  # drawn first, so the old picture never flashes up
+                panel.light(True)
+                dark = False
             press = panel.press(0.5)
             if press is None:
                 continue
             if away:
                 awake = time.monotonic() + WAKE_SECONDS
-            kind = button_at(*spot(glass, press))
-            if not cards:
-                continue
-            if not kind:
-                ticket = tickets[(at + 1) % len(tickets)]
-                continue
-            show_buttons(panel, chosen=kind)
-            if rate(url, ticket, kind):
-                finds.rated(ticket)
-                show_bar(panel, NOTED[kind])
-                ticket = tickets[(at + 1) % len(tickets)]
-            else:
-                show_bar(panel, "Not saved. Tap again in a moment.")
-                time.sleep(NOTICE_SECONDS)
-            time.sleep(NOTICE_SECONDS)
-            drawn = ()
+            pages.tap(*spot(glass, press))
         return False
     finally:
         ended.set()

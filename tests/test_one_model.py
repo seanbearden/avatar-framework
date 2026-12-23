@@ -82,13 +82,18 @@ def ask(
             else:
                 self.wfile.write(json.dumps(gateway.body).encode())
 
+    handled = threading.Semaphore(0)
+
+    class Proxy(ThreadingHTTPServer):
+        def shutdown_request(self, request: Any) -> None:  # called once its handler has returned
+            super().shutdown_request(request)
+            handled.release()
+
     servers = [ThreadingHTTPServer(("127.0.0.1", 0), Upstream)]
     # The path is part of the address so that the OpenRouter rules apply to this stand-in.
     up = f"http://127.0.0.1:{servers[0].server_port}//openrouter.ai/api/v1"
     record = one.Record(tmp_path / "log")
-    servers.append(
-        ThreadingHTTPServer(("127.0.0.1", 0), one.handler(GROK, up, "sk", "xai", record, 10))
-    )
+    servers.append(Proxy(("127.0.0.1", 0), one.handler(GROK, up, "sk", "xai", record, 10)))
     for s in servers:
         threading.Thread(target=s.serve_forever, daemon=True).start()
 
@@ -102,6 +107,8 @@ def ask(
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
+        finally:  # a call is recorded after its answer went out, so the log may lag the answer
+            assert handled.acquire(timeout=10)
 
     yield call
     for s in servers:

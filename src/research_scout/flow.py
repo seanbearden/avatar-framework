@@ -290,7 +290,37 @@ def lines(lib: Library, now: datetime) -> list[str]:
     # (allowance.py).
     if dollars := allowance_line(lib, now):
         out.append(f"- {dollars}")
+    # What it did without asking, and which kinds of proposal may go in that way (trust.py).
+    if alone := alone_line(lib, now):
+        out.append(f"- {alone}")
     return [*out, ""]
+
+
+def alone_line(lib: Library, now: datetime) -> str | None:
+    """One line on acting without asking, and only when there is something to say: a change
+    made alone in the last week, or a kind that is unlocked. The rows are trust.py's. The
+    line is made here because that module is built on the proposer, which the digest must
+    not need."""
+    rows = {str(r["kind"]): r for r in lib.db.execute("SELECT * FROM trust_standing ORDER BY id")}
+    week = [
+        r
+        for r in lib.db.execute("SELECT * FROM trust_decisions WHERE outcome = 'alone'")
+        if (_when(r["decided_at"]) or now) > now - WEEK
+    ]
+    unlocked = sorted(k for k, r in rows.items() if r["unlocked"] and r["eligible"])
+    earned = sorted(k for k, r in rows.items() if r["unlocked"] and not r["eligible"])
+    if not week and not unlocked and not earned:
+        return None
+    parts = []
+    if week:
+        undone = sum(1 for r in week if r["undone_at"])
+        changes = "1 setting change" if len(week) == 1 else f"{len(week)} setting changes"
+        parts.append(f"{changes} made without asking in the last 7 days, {undone} undone")
+    if unlocked:
+        parts.append(f"unlocked: {', '.join(unlocked)}")
+    if earned:
+        parts.append(f"record enough, not on your list: {', '.join(earned)}")
+    return "Acting without asking: " + "; ".join(parts) + " (/score has the record)."
 
 
 # ---- for the audit -----------------------------------------------------------------------------

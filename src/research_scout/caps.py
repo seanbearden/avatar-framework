@@ -58,6 +58,18 @@ def effective_caps(
 ALLOWANCE_MAX_USD_PER_WEEK = 2.00  # inside the $6/day and $80/month above, never on top
 ALLOWANCE_MAX_LOOKS_PER_RUN = 30
 
+# Acting without asking (docs/want.md, trust.py): which of its own setting proposals may go in
+# without waiting for the owner. The rule and its numbers are config (config/trust.yaml), and the
+# list of kinds is his. These say how far config can ever take them, and the avatar can
+# propose a change to neither file. Config can tighten them; only a reviewed commit loosens
+# them.
+TRUST_MAX_ALPHA = 0.10  # the chance that a kind at or under its bar is ever unlocked
+TRUST_MIN_AUDIT_RATE = 0.05  # the share of what it could do alone that still goes to him
+TRUST_MIN_BAR = 0.5  # no kind is done alone on less than an even record
+TRUST_MAX_ALONE_PER_WEEK = 3  # changes a week without asking, over every kind
+TRUST_MAX_BANK = 3  # refusals in a row that a clean past may buy it
+TRUST_MAX_ACCOUNT_UNDOS = 4.0  # the most its account can hold, in undos
+
 # Other agents (docs/peers.md). This lane makes no model calls and never pays anyone, so its
 # limits are on traffic, not dollars. Config can lower them; only a reviewed commit raises them.
 PEERS_MAX_EXCHANGES_PER_DAY = 20  # messages we start, across every agent

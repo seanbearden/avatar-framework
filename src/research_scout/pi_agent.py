@@ -22,7 +22,7 @@ Senses, by driver:
 And outputs. When its config has a `screen`: a 128x64 OLED showing the avatar's text
 (luma.oled), fetched every 30 s and turned a page at a time. With a distance sensor beside it, the
 sensor is read every few seconds, and once the avatar has learned from which distance the chair is
-taken, the screen lights when someone sits down and goes dark when they leave. With a `touch` it also runs the touch
+taken, the screens light when someone sits down and go dark when they leave. With a `touch` it also runs the touch
 screen's program, pi_touch.py, which the same bundle carries as touch.py.
 """
 
@@ -113,6 +113,9 @@ class Chair:
                 return
             self._last = (now, metres)
             self._near = self._near + 1 if self.cut is not None and metres < self.cut else 0
+            if self._sitting and self._near:  # many echoes miss him, so one look will do now
+                self._seen = now
+                return
             if self._near < 2:  # one look alone may be somebody walking past
                 if self._sitting and now - self._seen > LEFT_SECONDS:
                     self._sitting = False
@@ -493,7 +496,7 @@ def main() -> int:
     if cfg.get("touch"):
         import touch  # type: ignore[import-not-found]
 
-        threading.Thread(target=touch.run, args=(cfg["touch"],), daemon=True).start()
+        threading.Thread(target=touch.run, args=(cfg["touch"], chair), daemon=True).start()
     last_update = 0.0
     while True:
         if time.time() - last_update >= UPDATE_SECONDS:

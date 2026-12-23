@@ -8,7 +8,9 @@ Uno only draws what it is sent and reports presses (arduino/touch.c). This file:
 - puts touch.hex on the Uno when it does not answer as the avatar's screen (avrdude);
 - asks for four taps on crosses, once, to learn how the glass lines up with the picture;
 - shows the finds the avatar sends, one at a time. A tap on a button rates the find; a tap
-  anywhere else turns to the next one.
+  anywhere else turns to the next one;
+- goes black while nobody sits in the chair, when the device also has a chair sensor. A tap on
+  the black screen wakes it, in case the sensor missed him.
 
 Needs python3-serial, python3-pil, avrdude and a font, which install.sh adds.
 """
@@ -28,12 +30,13 @@ from pathlib import Path
 from typing import Any
 
 HOME = Path(__file__).resolve().parent
-FIRMWARE = "1"  # the VERSION in touch.c that this file speaks to
+FIRMWARE = "2"  # the VERSION in touch.c that this file speaks to
 # The Uno R3 as Linux names it, from either Arduino company. Nothing else is ever flashed.
 UNO = re.compile(r"^usb-Arduino(__www\.arduino\.cc__0043_|.*_Uno[_-])")
 FLASH_TRIES = 3  # per start of the agent
 FETCH_SECONDS = 60
 NOTICE_SECONDS = 1.2
+WAKE_SECONDS = 300  # a tap on the black screen lights it this long
 
 WIDTH, HEIGHT = 320, 240
 BAR, BUTTONS_TOP = 26, 192
@@ -129,6 +132,10 @@ class Panel:
 
     def fill(self, x: int, y: int, w: int, h: int, colour: Colour) -> None:
         self._send(b"F" + _words(x, y, w, h, rgb565(colour)))
+
+    def light(self, on: bool) -> None:
+        """The backlight, on a shield whose BACKLIGHT pad is moved to D7. On others: nothing."""
+        self._send(b"L" + bytes([on]))
 
     def picture(self, x: int, y: int, mask: Any, ink: Colour, ground: Colour) -> None:
         """A greyscale PIL image drawn in `ink` on `ground`, in four shades."""
@@ -425,8 +432,9 @@ class Finds:
 # ---- the loop ------------------------------------------------------------------------------------
 
 
-def session(panel: Panel, url: str, stop: threading.Event | None = None) -> None:
-    """Shows finds and takes taps until the Uno goes away (Gone) or `stop` is set."""
+def session(panel: Panel, url: str, stop: threading.Event | None = None, chair: Any = None) -> None:
+    """Shows finds and takes taps until the Uno goes away (Gone) or `stop` is set. `chair` is
+    pi_agent's Chair: while it is not lit(), nobody sits there and the screen is black."""
     stop = stop or threading.Event()
     saved = HOME / "touch.json"
     try:
@@ -435,13 +443,23 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None) -> None
     except (OSError, ValueError, TypeError):
         glass = calibrate(panel)
         saved.write_text(json.dumps(glass))
-    show_message(panel, "Avatar", "Fetching my finds...")
     finds, ended = Finds(url), threading.Event()
     threading.Thread(target=finds.keep_fresh, args=(ended,), daemon=True).start()
     ticket = ""
     drawn: tuple[str, ...] = ()
+    awake = 0.0  # until when a tap keeps it lit with nobody in the chair
     try:
         while not stop.is_set():
+            away = chair is not None and not chair.lit()
+            if away and time.monotonic() >= awake:
+                if drawn != ("dark",):
+                    panel.light(False)
+                    panel.fill(0, 0, WIDTH, HEIGHT, (0, 0, 0))
+                    drawn = ("dark",)
+                    panel.presses.clear()
+                if panel.press(0.5) is not None:  # only wakes: he could not see any button
+                    awake = time.monotonic() + WAKE_SECONDS
+                continue
             cards, online = finds.now()
             tickets = [c["ticket"] for c in cards]
             at = tickets.index(ticket) if ticket in tickets else 0
@@ -457,11 +475,17 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None) -> None
                     show_message(panel, "Avatar", "You're all caught up.")
                 elif online is False:
                     show_message(panel, "Avatar", "I can't reach the network.", "Trying again.")
+                else:
+                    show_message(panel, "Avatar", "Fetching my finds...")
+                if drawn == ("dark",):  # drawn first, so the old picture never flashes up
+                    panel.light(True)
                 drawn = want
                 panel.presses.clear()  # a tap made while drawing was aimed at the old picture
             press = panel.press(0.5)
             if press is None:
                 continue
+            if away:
+                awake = time.monotonic() + WAKE_SECONDS
             kind = button_at(*spot(glass, press))
             if not cards:
                 continue
@@ -482,7 +506,7 @@ def session(panel: Panel, url: str, stop: threading.Event | None = None) -> None
         ended.set()
 
 
-def run(cfg: dict[str, Any]) -> None:
+def run(cfg: dict[str, Any], chair: Any = None) -> None:
     """Never returns: a loose cable or a crash here must not stop the sensors."""
     failures = 0
     while True:
@@ -490,7 +514,7 @@ def run(cfg: dict[str, Any]) -> None:
             panel = open_panel()
             failures = 0
             try:
-                session(panel, str(cfg["url"]))
+                session(panel, str(cfg["url"]), chair=chair)
             finally:
                 panel.close()
         except Exception as exc:  # noqa: BLE001

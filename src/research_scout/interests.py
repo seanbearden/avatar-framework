@@ -54,6 +54,12 @@ class InterestModel(BaseModel):
     )
     arxiv_categories: list[str] = Field(default_factory=list)
     github_queries: list[str] = Field(default_factory=list)
+    # A repository created since the last run needs this many stars to be read at all.
+    github_min_stars: int = Field(default=0, ge=0)
+    # Also look this many days back for repositories that were pushed since the last run and
+    # have at least `github_rising_min_stars` stars (sources/github.py). 0 turns it off.
+    github_rising_days: int = Field(default=0, ge=0, le=730)
+    github_rising_min_stars: int = Field(default=50, ge=1)
     hackernews_queries: list[str] = Field(default_factory=list)
     hackernews_show_hn: bool = Field(default=False, description="Also read every Show HN post")
     hackernews_min_points: int = Field(default=20, ge=0)

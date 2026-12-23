@@ -9,6 +9,16 @@ When nothing comes back the vetter works from the abstract. Either way the verdi
 what was read (`evidence`: readme, paper_html, paper_pdf or abstract_only), so a verdict is
 never taken as better informed than it was.
 
+Nothing came back has three causes, and they are kept apart (`MISSING`), because the vetter
+used to be told "no evidence" for all three and then marked a repository down for having no
+README when GitHub had only refused the call:
+
+    no_readme            GitHub says the repository has none (404)
+    readme_unreachable   the call failed or was refused (a rate limit, most often)
+    paper_unreachable    arXiv did not answer for the page or the PDF
+
+An item whose evidence is missing waits a run or two before it is vetted (pipeline.py).
+
 A link from another agent arrives with nothing but that agent's words about it, so without the
 page the vetter would only be judging the sales pitch. The page is opened the way the peers lane
 opens anything (https, public addresses only, each redirect checked, small), and a link that
@@ -19,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -52,16 +63,19 @@ class Evidence(str):
 
 
 NONE = Evidence("", "abstract_only")
+# Evidence that should be there and is not. Each is an empty text with its own kind.
+MISSING = frozenset({"no_readme", "readme_unreachable", "paper_unreachable"})
 
 
 def kind_of(detail: str) -> str:
     if not detail:
-        return "abstract_only"
+        kind = getattr(detail, "kind", "")
+        return kind if kind in MISSING else "abstract_only"
     return getattr(detail, "kind", "detail")
 
 
 # Kinds that say nothing beyond the abstract was read.
-UNREAD = frozenset({"", "abstract_only", "page_unreachable"})
+UNREAD = frozenset({"", "abstract_only", "page_unreachable"}) | MISSING
 SKETCH_SIZE = 128
 _WORD = re.compile(r"[^\W_]+")
 
@@ -127,6 +141,12 @@ def basis(kind: object) -> str:
         return "the linked page"
     if kind == "page_unreachable":
         return "a failed attempt to open the link"
+    if kind == "no_readme":
+        return "the description only (the repository has no README)"
+    if kind == "readme_unreachable":
+        return "the description only (the README could not be fetched)"
+    if kind == "paper_unreachable":
+        return "the abstract only (the paper's text could not be fetched)"
     return "the abstract only"
 
 
@@ -138,6 +158,13 @@ def _repo(item: Item) -> str | None:
     return m.group(1) if m else None
 
 
+def github_auth() -> dict[str, str]:
+    """The avatar's token for reading a public README, when the job has one. Without it the
+    limit is 60 calls an hour for the whole address, and Cloud Run shares its addresses."""
+    token = os.environ.get("AVATAR_GITHUB_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _readme(full_name: str, http: httpx.Client) -> Evidence:
     try:
         resp = http.get(
@@ -145,12 +172,15 @@ def _readme(full_name: str, http: httpx.Client) -> Evidence:
             headers={
                 "Accept": "application/vnd.github.raw+json",
                 "X-GitHub-Api-Version": "2022-11-28",
+                **github_auth(),
             },
         )
     except httpx.HTTPError:
-        return NONE
-    if resp.status_code != 200 or not resp.text:
-        return NONE
+        return Evidence("", "readme_unreachable")
+    if resp.status_code == 404 or (resp.status_code == 200 and not resp.text.strip()):
+        return Evidence("", "no_readme")
+    if resp.status_code != 200:
+        return Evidence("", "readme_unreachable")
     return Evidence(resp.text[:README_CHARS], "readme")
 
 
@@ -241,7 +271,9 @@ def fetch_detail(
             return _readme(full_name, http)
         assert paper is not None
         text, kind = (papers or PaperReader(http)).read(paper)
-        return Evidence(text, kind) if text else NONE
+        if text:
+            return Evidence(text, kind)
+        return Evidence("", kind) if kind in MISSING else NONE
     finally:
         if own:
             http.close()

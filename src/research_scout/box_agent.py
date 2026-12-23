@@ -51,6 +51,7 @@ FAMILIES = ("uniform", "planted")
 # SpinSAT settings a job may name. Only these arguments ever reach the command line.
 VARIANTS: dict[str, tuple[str, ...]] = {
     "": (),
+    "zeta-1": ("--zeta", "1"),
     "zeta-0.1": ("--zeta", "0.1"),
     "zeta-0.01": ("--zeta", "0.01"),
     "trapezoid": ("--method", "trapezoid"),

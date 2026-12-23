@@ -231,6 +231,10 @@ def arxiv_id(item: Item) -> str | None:
     return m.group(1) if m else None
 
 
+# Answers that mean "not now", as opposed to "this paper has no such page".
+TRY_LATER = frozenset({403, 429, 500, 502, 503, 504})
+
+
 class PaperReader:
     """Fetches paper text, keeping arXiv's requested gap between calls."""
 
@@ -259,15 +263,21 @@ class PaperReader:
             self._last = self._clock()
 
     def read(self, paper_id: str) -> tuple[str, str]:
-        """(text, kind): kind is "paper_html", "paper_pdf", or "" when nothing usable came back."""
+        """(text, kind): kind is "paper_html", "paper_pdf", or "" when nothing usable came back.
+        With no text, kind is "paper_unreachable" when arXiv did not answer for either form
+        (no connection, or a "try later" status), which is not the paper's fault and may be
+        different tomorrow."""
+        down = 0
         resp = self._get(HTML_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200:
             text = select(html_sections(resp.text))
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_html"
+        down += int(resp is None or resp.status_code in TRY_LATER)
         resp = self._get(PDF_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200 and len(resp.content) <= MAX_PDF_BYTES:
             text = cut_plain(pdf_text(resp.content))
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_pdf"
-        return "", ""
+        down += int(resp is None or resp.status_code in TRY_LATER)
+        return "", "paper_unreachable" if down == 2 else ""

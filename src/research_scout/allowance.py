@@ -48,6 +48,10 @@ The looks
     vetting bar, he has not seen or rated it, and no other agent sent it. (Those links have
     slots of their own and a limit per sender. They must not be a way to spend this.)
 
+    While the week's goal is open (goal.py), every other look goes to the goal's lane first,
+    up to the number the goal was set with. Such a look is paid, paced and written down like
+    any other, and `goal_looks` says which ones they were.
+
 The pace
     An allowance is spread over its week: by any run it may have spent the share of it that
     matches the share of the week gone by, counted in looks at what a look has cost of late.
@@ -73,7 +77,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from . import goal
 from .caps import ALLOWANCE_MAX_LOOKS_PER_RUN, ALLOWANCE_MAX_USD_PER_WEEK
+from .errtext import error_text
 from .interests import InterestModel
 from .judges.triage import JudgeError, TriageJudge
 from .judges.vet import PASSED, VetJudge
@@ -433,10 +439,25 @@ def spend(
     started = clock()
     streak = 0
     lanes = line_up(lib, vet, triage, interests, now, cfg, skip_sources) if out["of"] else {}
+    # The week's goal, while it is open: every other look is its lane's (goal.py). Whatever
+    # goes wrong there costs the goal its looks, and the looks go where they always go.
+    target: goal.Aim | None = None
+    if lanes:
+        try:
+            target = goal.aim(lib, now)
+        except Exception as exc:  # noqa: BLE001
+            out["goal"] = {"error": error_text(exc, 160)}
     for _ in range(out["of"]):
         lane = choose(lanes.values())
         if lane is None:
             break
+        # The goal's turn. Not when the look is its lane's anyway, and not when it would be
+        # taken from the goal's twin, which keeps every look it has coming.
+        for_goal = False
+        if target is not None and target.look_due() and lane.lane not in (target.lane, target.twin):
+            mine = lanes.get(target.lane)
+            if mine is not None and mine.waiting:
+                lane, for_goal = mine, True
         spare = time_left() if time_left is not None else None
         if clock() - started >= cfg.budget_seconds or (spare is not None and spare <= 0):
             out["stopped"] = OUT_OF_TIME
@@ -494,6 +515,24 @@ def spend(
                 + why
                 + (score, "judged" if j is not None else "error", verdict, cost),
             )
+        if target is not None:
+            target.looks_all += 1
+        if target is not None and for_goal:
+            target.looks += 1
+            told = out.setdefault("goal", {})
+            told["looks"] = told.get("looks", 0) + 1
+            try:
+                goal.note_look(
+                    lib,
+                    week=target.week,
+                    run_id=run_id,
+                    item_id=item.id,
+                    lane=lane.lane,
+                    verdict=verdict,
+                    now=now,
+                )
+            except Exception as exc:  # noqa: BLE001 - the look is made and paid either way
+                told["error"] = error_text(exc, 160)
         lane.took(verdict)
         left -= cost
         out["usd"] += cost

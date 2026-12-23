@@ -322,6 +322,7 @@ class Choice:
     explored: tuple[int, ...]  # of those, the ones only the last slot brought in
     by_judges: dict[str, int]  # cards per lane under the judges' order alone
     by_weight: dict[str, int]  # and under the weighted order alone
+    aimed: tuple[int, ...] = ()  # of the picks, the one the week's goal put in the last slot
 
 
 def reach(cfg: SharesConfig, n: int) -> int:
@@ -339,19 +340,31 @@ def choose(
     explore: int = 0,
     last_seen: Mapping[str, datetime] | None = None,
     today: datetime | None = None,
+    aim: str | None = None,
+    spare: str | None = None,
+    extra: int = 0,
 ) -> Choice:
     """Choose n cards from a line. `lanes` names the lane of each card in line, best first.
     `last_seen` says when each lane last had a card shown, and a lane seen at or after `today`
     (the start of the feed's day) counts as seen today. At most half of the n cards come by
-    the last slot, so a feed of one card shows the first of the weighted order."""
-    n = max(0, min(n, len(lanes)))
-    in_order = sorted(range(len(lanes)), key=lambda i: ((i + 1) / weights.get(lanes[i], 1.0), i))
+    the last slot, so a feed of one card shows the first of the weighted order.
+
+    `aim` is the lane of the week's goal (goal.py). One last slot of the feed then shows that
+    lane's best waiting card in place of the card the rule above gives the slot, when the lane
+    has no card in the feed so far and none among today's cards. It does not when the slot's
+    own card is of the lane `spare`, the goal's twin, which keeps every turn it has. The last
+    `extra` cards of the line are there for the goal alone: nothing else chooses them, and
+    the rest is chosen as if they were not in line."""
+    body = len(lanes) - max(0, min(extra, len(lanes)))
+    n = max(0, min(n, body))
+    in_order = sorted(range(body), key=lambda i: ((i + 1) / weights.get(lanes[i], 1.0), i))
     seen_at = dict(last_seen or {})
     picked = in_order[: n - max(0, min(explore, n // 2))]
+    aimed: list[int] = []
     while len(picked) < n:
         taken = set(picked)
         first: dict[str, int] = {}  # each lane's best waiting card
-        for i, lane in enumerate(lanes):
+        for i, lane in enumerate(lanes[:body]):
             if i not in taken:
                 first.setdefault(lane, i)
         seen = {lanes[i] for i in picked}
@@ -359,16 +372,22 @@ def choose(
             seen |= {lane for lane, at in seen_at.items() if at >= today}
         unseen = [lane for lane in first if lane not in seen]
         if unseen:
-            lane = min(unseen, key=lambda x: (seen_at.get(x, NEVER), first[x]))
-            picked.append(first[lane])
+            pick = first[min(unseen, key=lambda x: (seen_at.get(x, NEVER), first[x]))]
         else:
-            picked.append(next(i for i in in_order if i not in taken))
+            pick = next(i for i in in_order if i not in taken)
+        if aim is not None and not aimed and aim not in seen and lanes[pick] != spare:
+            mine = next((i for i, x in enumerate(lanes) if x == aim and i not in taken), None)
+            if mine is not None and mine != pick:
+                pick = mine
+                aimed.append(mine)
+        picked.append(pick)
     by_weight = in_order[:n]
     return Choice(
         picks=tuple(sorted(picked)),
         explored=tuple(sorted(set(picked) - set(by_weight))),
         by_judges=dict(Counter(lanes[:n])),
         by_weight=dict(Counter(lanes[i] for i in by_weight)),
+        aimed=tuple(aimed),
     )
 
 
@@ -391,10 +410,14 @@ def note(
     weights: Mapping[str, float],
     seen: Mapping[str, datetime],
     now: datetime,
+    places: Mapping[int, int] | None = None,
 ) -> None:
     """Write down what the weights and the last slot did to the feed of `day`, as it was
     claimed. `lanes` and `items` name the line `choice` was made from. A day's rows replace
-    the ones of an earlier claim of the same day, which is a feed Telegram refused whole."""
+    the ones of an earlier claim of the same day, which is a feed Telegram refused whole.
+    `places` gives the place in the judges' line of a card that stands elsewhere in `lanes`:
+    one that was fetched from further down for the week's goal."""
+    at = dict(places or {})
     shown = Counter(lanes[i] for i in choice.picks)
     explored = Counter(lanes[i] for i in choice.explored)
     made = _iso(now)
@@ -414,7 +437,7 @@ def note(
             "INSERT INTO explore_slots (day, item_id, lane, place, unseen_since, made_at) "
             "VALUES (?,?,?,?,?,?)",
             [
-                (day, items[i], lanes[i], i + 1)
+                (day, items[i], lanes[i], at.get(i, i + 1))
                 + (_iso(seen[lanes[i]]) if lanes[i] in seen else None, made)
                 for i in choice.explored
             ],

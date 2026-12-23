@@ -33,6 +33,7 @@ def test_checks_run_only_on_the_ready_collector_pull_request(name: str, jobs: li
     pr = wf[True]["pull_request"]  # YAML reads the key `on` as True
     assert pr["branches"] == ["main"]
     assert "ready_for_review" in pr["types"]  # undrafting is what starts them
+    assert "converted_to_draft" in pr["types"]  # drafting again stops those that are running
     for job in jobs:
         assert READY_COLLECTOR in " ".join(wf["jobs"][job]["if"].split())
 

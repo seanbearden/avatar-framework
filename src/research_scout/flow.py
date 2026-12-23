@@ -34,6 +34,7 @@ from typing import Any
 
 from .allowance import line as allowance_line
 from .errtext import plain
+from .goal import line as goal_line
 from .library import Library, on_trial
 from .scoreboard import line as scoreboard_line
 from .shares import line as shares_line
@@ -290,6 +291,9 @@ def lines(lib: Library, now: datetime) -> list[str]:
     # (allowance.py).
     if dollars := allowance_line(lib, now):
         out.append(f"- {dollars}")
+    # The goal it set itself for the week, and how last week's ended (goal.py).
+    if aim := goal_line(lib, now):
+        out.append(f"- {aim}")
     # What it did without asking, and which kinds of proposal may go in that way (trust.py).
     if alone := alone_line(lib, now):
         out.append(f"- {alone}")

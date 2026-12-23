@@ -53,6 +53,7 @@ ALLOWED: dict[str, frozenset[str]] = {
             "peers.public_url",
             "peers.moltbook.enabled",
             "peers.moltbook.bond.enabled",
+            "peers.moltbook.talk.enabled",
         }
     ),
     "audience": frozenset({"enabled", "talk.enabled"}),

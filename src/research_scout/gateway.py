@@ -24,15 +24,17 @@ less than was charged.
 Like the free arena, this only produces evidence. A swap of the triage model is still a
 proposal for the owner to merge, and the proposal guard refuses a dearer model.
 
-Not run against the gateway: the shape of its model list is assumed to be OpenAI's with a
-`pricing` object per model, as OpenRouter's is. If it differs, nothing is learned and the
-audit shows the note.
+The gateway's list does name its models (the avatar-dev workflow finds them in it), but the live
+check of 2026-12-22 read no price from any of them. The code expects a `pricing` object per
+model, as OpenRouter's list has. While there is none, nothing is learned, no paid challenger is
+called, and the note names the fields the list does have.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
 from typing import Any
 
 import httpx
@@ -80,6 +82,18 @@ def _pair(entry: dict[str, Any]) -> tuple[float, float] | None:
     return (pin, pout) if pin > 0 and pout > 0 else None
 
 
+def _fields(models: list[dict[str, Any]]) -> str:
+    """The field names the list uses, and those inside `pricing`: what to read next when no
+    price was found. Names only, cut short, because the text reaches a phone."""
+    names: set[str] = set()
+    for m in models:
+        names |= {str(k) for k in m}
+        if isinstance(m.get("pricing"), dict):
+            names |= {f"pricing.{k}" for k in m["pricing"]}
+    plain = sorted(n for n in names if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", n))
+    return ", ".join(plain)[:160] or "none"
+
+
 def calibrate(listed: dict[str, tuple[float, float]]) -> tuple[float | None, str]:
     """The factor that turns listed prices into USD per million tokens, or None and why not."""
     ratios = [
@@ -103,26 +117,31 @@ def calibrate(listed: dict[str, tuple[float, float]]) -> tuple[float | None, str
 
 
 def learn_gateway_prices(lib: Library, client: httpx.Client, api_key: str) -> dict[str, Any]:
-    """Read the gateway's model list and store the prices that pass the check."""
+    """Read the gateway's model list and store the prices that pass the check. `listed` counts
+    the models, `priced` those with a price this code can read."""
     r = client.get(f"{base_url()}/v1/models", headers={"Authorization": f"Bearer {api_key}"})
     r.raise_for_status()
     data = r.json().get("data")
-    listed = {
-        str(m["id"]): pair
-        for m in (data if isinstance(data, list) else [])
-        if isinstance(m, dict) and m.get("id") and (pair := _pair(m)) is not None
-    }
-    factor, why = calibrate(listed)
+    models = [
+        m for m in (data if isinstance(data, list) else []) if isinstance(m, dict) and m.get("id")
+    ]
+    priced = {str(m["id"]): pair for m in models if (pair := _pair(m)) is not None}
+    counts = {"listed": len(models), "priced": len(priced)}
+    factor, why = calibrate(priced)
+    if not models:
+        why = "the list names no models"
+    elif not priced:
+        why = f"no price the avatar can read (fields: {_fields(models)})"
     if factor is None:
         lib.set_model_prices({}, SOURCE)  # prices that no longer check out are forgotten
-        return {"listed": len(listed), "learned": 0, "note": why}
+        return {**counts, "learned": 0, "note": why}
     prices = {
         PREFIX + model: (pin * factor, pout * factor)
-        for model, (pin, pout) in listed.items()
+        for model, (pin, pout) in priced.items()
         if model not in PRICES_PER_MTOK and max(pin, pout) * factor <= MAX_SANE_USD_PER_MTOK
     }
     lib.set_model_prices(prices, SOURCE)
-    return {"listed": len(listed), "learned": len(prices)}
+    return {**counts, "learned": len(prices)}
 
 
 # ---- calling a priced model --------------------------------------------------------------

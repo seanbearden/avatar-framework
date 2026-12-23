@@ -85,7 +85,9 @@ MIGRATIONS: list[tuple[str, str]] = load_migrations()
 
 
 FEEDBACK_KINDS = frozenset({"useful", "not_useful", "knew_it", "wrong"})
-ESCALATION_OUTCOMES = frozenset({"judged", "refused_budget", "error"})
+# "no_evidence": the item's README or paper could not be fetched, so it was not vetted this
+# run and waits for the next (pipeline.run_vetting).
+ESCALATION_OUTCOMES = frozenset({"judged", "refused_budget", "error", "no_evidence"})
 DELIVERY_EVENTS = frozenset({"claimed", "sent", "failed", "unknown"})
 
 
@@ -442,6 +444,15 @@ class Library:
                     usd,
                 ),
             )
+
+    def evidence_waits(self, item_id: str, to_version: str) -> int:
+        """How many runs this item has already waited for evidence that could not be fetched."""
+        row = self.db.execute(
+            "SELECT COUNT(*) FROM escalations WHERE item_id = ? AND to_version = ? "
+            "AND outcome = 'no_evidence'",
+            (item_id, to_version),
+        ).fetchone()
+        return int(row[0])
 
     def escalations(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT * FROM escalations ORDER BY id DESC LIMIT ?", (limit,))

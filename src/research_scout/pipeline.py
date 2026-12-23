@@ -25,6 +25,7 @@ from langgraph.graph import END, START, StateGraph
 
 from . import allowance
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
+from .details import MISSING, kind_of
 from .held import work_held
 from .interests import InterestModel
 from .judges import Judge
@@ -277,9 +278,42 @@ def run_triage(
     return out
 
 
+Picked = tuple[Item, float, str]
+
+
+def _vetting_picks(
+    library: Library, vet: VetJudge, triage: TriageJudge, interests: InterestModel, run_id: str
+) -> tuple[list[Picked], list[Picked]]:
+    """(what is escalated this run, the items next in rank). See select_for_vetting."""
+    fp = interests.fingerprint()
+    scores = library.scores(triage.name, f"{triage.version}+{fp}")
+    pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
+    ranked = [i for i in pool if scores[i.id] >= vet.min_triage_score]
+    ranked.sort(key=lambda i: (-scores[i.id], i.id))
+    above = ranked[: vet.max_items]
+    taken = {i.id for i in above}
+    peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
+    peers.sort(key=lambda i: (i.published, i.id))
+    peers = fair_share(
+        peers, peer_of, getattr(vet, "peer_items", 0), PEERS_MAX_VET_PER_PEER_PER_RUN
+    )
+    taken |= {i.id for i in peers}
+    below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
+    below.sort(key=lambda i: i.id)
+    rng = random.Random(f"vet:{run_id}")
+    explore = rng.sample(below, min(vet.explore_items, len(below)))
+    picks = (
+        [(i, scores[i.id], "threshold") for i in above]
+        + [(i, scores[i.id], "peer") for i in peers]
+        + [(i, scores[i.id], "exploration") for i in explore]
+    )
+    spare = [(i, scores[i.id], "threshold") for i in ranked[vet.max_items :] if i.id not in taken]
+    return picks, spare[: vet.max_items]
+
+
 def select_for_vetting(
     library: Library, vet: VetJudge, triage: TriageJudge, interests: InterestModel, run_id: str
-) -> list[tuple[Item, float, str]]:
+) -> list[Picked]:
     """Pick what is escalated this run: (item, triage score, reason).
 
     Reason "threshold": the best triage scores at or above the bar, best first, up to
@@ -295,28 +329,23 @@ def select_for_vetting(
     It works from the whole library, so an item that missed out on one run's slots is still a
     candidate on the next.
     """
-    fp = interests.fingerprint()
-    scores = library.scores(triage.name, f"{triage.version}+{fp}")
-    pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
-    above = [i for i in pool if scores[i.id] >= vet.min_triage_score]
-    above.sort(key=lambda i: (-scores[i.id], i.id))
-    above = above[: vet.max_items]
-    taken = {i.id for i in above}
-    peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
-    peers.sort(key=lambda i: (i.published, i.id))
-    peers = fair_share(
-        peers, peer_of, getattr(vet, "peer_items", 0), PEERS_MAX_VET_PER_PEER_PER_RUN
-    )
-    taken |= {i.id for i in peers}
-    below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
-    below.sort(key=lambda i: i.id)
-    rng = random.Random(f"vet:{run_id}")
-    explore = rng.sample(below, min(vet.explore_items, len(below)))
-    return (
-        [(i, scores[i.id], "threshold") for i in above]
-        + [(i, scores[i.id], "peer") for i in peers]
-        + [(i, scores[i.id], "exploration") for i in explore]
-    )
+    return _vetting_picks(library, vet, triage, interests, run_id)[0]
+
+
+# An item whose README or paper could not be fetched waits this many runs for it, then is
+# vetted on what there is, with the vetter told why the evidence is missing.
+EVIDENCE_WAITS = 2
+
+
+def fetch_evidence(vet: VetJudge, item: Item) -> str:
+    """The evidence for one item, fetched once so that the caller can look at it before the
+    vetter is paid. "" when there is none or no fetcher; never raises."""
+    if vet.detail_fn is None:
+        return ""
+    try:
+        return vet.detail_fn(item)
+    except Exception:  # noqa: BLE001 - missing evidence must not stop vetting
+        return ""
 
 
 def run_vetting(
@@ -331,7 +360,11 @@ def run_vetting(
     fp = interests.fingerprint()
     before = vet.ledger.job_spent
     streak = 0
-    for item, from_score, reason in select_for_vetting(library, vet, triage, interests, run_id):
+    # `spare` holds the items next in rank: one is taken for each ranked item whose evidence
+    # could not be fetched, so a bad hour at GitHub or arXiv does not leave slots unused.
+    queue, spare = _vetting_picks(library, vet, triage, interests, run_id)
+    while queue:
+        item, from_score, reason = queue.pop(0)
         log: dict[str, Any] = {
             "run_id": run_id,
             "item_id": item.id,
@@ -342,8 +375,20 @@ def run_vetting(
             "to_version": f"{vet.version}+{fp}",
             "reason": reason,
         }
+        detail = fetch_evidence(vet, item)
+        if (
+            kind_of(detail) in MISSING
+            and library.evidence_waits(item.id, log["to_version"]) < EVIDENCE_WAITS
+        ):
+            # Not the item's fault and maybe different tomorrow: it keeps its place in the
+            # ranking, and this run's slot goes to the next item.
+            library.add_escalation(**log, outcome="no_evidence")
+            out["waiting"] = out.get("waiting", 0) + 1
+            if reason == "threshold" and spare:
+                queue.append(spare.pop(0))
+            continue
         try:
-            j = vet.judge(item, interests)
+            j = vet.judge(item, interests, detail=detail)
         except BudgetExceeded as exc:
             library.add_escalation(**log, outcome="refused_budget")
             out["stopped"] = f"budget: {exc}"
@@ -365,6 +410,13 @@ def run_vetting(
         )
         out["judged"] += 1
         out["verdicts"][verdict] = out["verdicts"].get(verdict, 0) + 1
+        found = j.payload.get("quotes_found") or []
+        if found:
+            q = out.setdefault("quotes", {"found": 0, "of": 0})
+            q["found"] += sum(1 for f in found if f)
+            q["of"] += len(found)
+        if j.payload.get("verdict_model"):
+            out["unquoted"] = out.get("unquoted", 0) + 1
     out["usd"] = round(vet.ledger.job_spent - before, 6)
     return out
 

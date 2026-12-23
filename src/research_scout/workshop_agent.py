@@ -12,8 +12,8 @@ before anything runs (paths that exist, find-text that occurs once, no CI or pac
 dependency changes, size limits), and a short description that code cleans (no @mentions, no
 links outside GitHub) and wraps in a disclosure it cannot remove. Tests run only in the sandbox.
 
-Spending goes through the same ledger as every other model call, so the global $3/day and
-$50/month stop it, plus the workshop's own per-attempt and per-day limits.
+Spending goes through the same ledger as every other model call, so the global $6/day and
+$80/month stop it, plus the workshop's own per-attempt and per-day limits.
 """
 
 from __future__ import annotations

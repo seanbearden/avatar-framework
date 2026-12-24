@@ -16,6 +16,10 @@ between its hours, and any test the owner asked for at any hour, then writes the
 install.sh put there, with limits of its own, sets the clock alarm and switches the box off.
 This file has no power over the machine itself.
 
+A box named in config/box.yaml also gets the nightly backtest on recorded order books
+(docs/kalshi-books.md): one more file, checked against the SHA-256 in the list of jobs, that runs
+first and by itself, and whose numbers are posted like any other result.
+
 Every six hours, and at each start, it reads the manifest: when the version changed, it fetches the files the
 manifest lists, checks each SHA-256, replaces them and exits, and systemd starts the new
 version. Standard library only.
@@ -24,6 +28,7 @@ version. Standard library only.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -52,10 +57,15 @@ UPDATE_SECONDS = 6 * 3600
 IDLE_SECONDS = 600
 USER_AGENT = "avatar-box-agent"
 STATE = "state.json"
+USB_HELPER = Path("/usr/local/sbin/avatar-box-usb")  # box_usb.py, run by systemd as root
+USB_ASK, USB_SAID = "usb-ask", "usb-said"
+USB_SECONDS = 1900  # the first copy to a drive may take this long
 SLEEP_FILE = "sleep-until"  # read and removed by the root helper (box.py, SLEEP)
 AWAKE_SECONDS = 1800  # after someone starts it, it stays up this long so it can be reached
 LOOK_SECONDS = 90  # after its own clock alarm started it, only long enough to look for work
 SOONEST_WAKE = 900  # the root helper refuses a wake time under 600 s away
+BOOKS = "book_lab.py"
+BOOKS_SECONDS = 3 * 3600  # it is stopped after this long; the rest of the night is for the jobs
 OVERRUN_S = 30.0  # how long past its limit a solve is given before it is stopped
 
 # This file's own limits. The server's are the same or tighter (box.py; a test keeps them in
@@ -228,6 +238,25 @@ def post(url: str, body: dict[str, Any]) -> None:
         pass
 
 
+def _install(files: dict[str, bytes]) -> None:
+    """All of these files in place, or none. A checksum only says the bytes arrived: code that
+    this device's Python cannot compile would leave it dead, with no way to update itself. Every
+    file is on the disk before the first one is replaced, so a disk that fills changes nothing."""
+    for name, data in files.items():
+        if name.endswith(".py"):
+            compile(data, name, "exec")  # a SyntaxError or ValueError refuses the update
+    new = {name: HOME / f".{name}.new" for name in files}
+    try:
+        for name, data in files.items():
+            new[name].write_bytes(data)
+        for name, tmp in new.items():
+            tmp.replace(HOME / name)
+    except OSError:
+        for tmp in new.values():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def update(cfg: dict[str, Any]) -> bool:
     """True when new files were written (the caller exits so systemd restarts it). Only the
     agent's own code is replaced; config.json and the SpinSAT binary are the installer's."""
@@ -244,11 +273,7 @@ def update(cfg: dict[str, Any]) -> bool:
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"{name}: checksum does not match the manifest")
         fetched[name] = data
-    for name, data in fetched.items():
-        tmp = HOME / f".{name}.new"
-        tmp.write_bytes(data)
-        tmp.replace(HOME / name)
-    (HOME / "version").write_text(str(manifest.get("version")), encoding="utf-8")
+    _install({**fetched, "version": str(manifest.get("version")).encode()})
     return True
 
 
@@ -259,7 +284,15 @@ def _installed_version() -> str:
         return ""
 
 
+# What the disk would not take (full), kept here until it does: a job already posted is not
+# run again while this process lives, and after a restart only those the disk could not hold.
+_held: dict[Path, dict[str, Any]] = {}
+
+
 def load_state() -> dict[str, Any]:
+    if HOME / STATE in _held:
+        held: dict[str, Any] = json.loads(json.dumps(_held[HOME / STATE]))
+        return held
     try:
         out: dict[str, Any] = json.loads((HOME / STATE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -268,9 +301,21 @@ def load_state() -> dict[str, Any]:
 
 
 def save_state(state: dict[str, Any]) -> None:
-    tmp = HOME / f".{STATE}.new"
-    tmp.write_text(json.dumps(state), encoding="utf-8")
-    tmp.replace(HOME / STATE)
+    """Never raises: a state the disk refuses is held in memory, and the log says so once."""
+    path, tmp = HOME / STATE, HOME / f".{STATE}.new"
+    try:
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)  # a half-written file only takes more room
+        except OSError:
+            pass
+        if path not in _held:
+            print(f"state: cannot save ({exc}); kept in memory until it can", file=sys.stderr)
+        _held[path] = json.loads(json.dumps(state))
+        return
+    _held.pop(path, None)
 
 
 def check_night(raw: Any) -> dict[str, Any] | None:
@@ -344,7 +389,7 @@ def _post_patiently(url: str, body: dict[str, Any]) -> None:
     for pause in (15, 60, 180):
         try:
             return post(url, body)
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:  # a reply cut off is one
             print(f"post: {type(exc).__name__}: {exc}", file=sys.stderr)
             time.sleep(pause)
     post(url, body)
@@ -410,6 +455,54 @@ def work(
     return ran
 
 
+def books_night(cfg: dict[str, Any], job: dict[str, Any], tonight: str) -> bool:
+    """The backtest on recorded order books, once a night. True when it ran. What it prints is
+    reported, or why it failed; neither keeps the box from its other jobs."""
+    state = load_state()
+    if state.get("books") == tonight:
+        return False
+    save_state(state | {"books": tonight})
+    try:
+        path, want = HOME / BOOKS, str(job["sha256"])
+        if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != want:
+            data = _get(f"{cfg['report_url']}/{BOOKS}")
+            if hashlib.sha256(data).hexdigest() != want:
+                raise ValueError(f"{BOOKS}: checksum does not match the job")
+            _install({BOOKS: data})
+        done = subprocess.run(  # noqa: S603 - fixed arguments, no shell
+            [sys.executable, "-I", str(path)], input=json.dumps(job), capture_output=True,
+            text=True, env={}, cwd=HOME, timeout=BOOKS_SECONDS, check=False,
+        )  # fmt: skip
+        if done.returncode:
+            raise RuntimeError((done.stderr.strip() or f"exit {done.returncode}").splitlines()[-1])
+        result: dict[str, Any] = {"books": json.loads(done.stdout)}
+    except Exception as exc:  # noqa: BLE001 - reported instead
+        result = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    result["usb"] = usb_backup()
+    body = {"batch": "books", "job_id": tonight, "machine": machine()}
+    _post_patiently(cfg["report_url"], body | result)
+    return True
+
+
+def usb_backup() -> dict[str, Any]:
+    """Asks the root helper to back the recording up to a USB drive, if one is plugged in."""
+    if not USB_HELPER.exists():
+        return {"state": "setup"}
+    said = HOME / USB_SAID
+    said.unlink(missing_ok=True)
+    (HOME / USB_ASK).touch()
+    until = time.monotonic() + USB_SECONDS
+    while not said.exists():
+        if time.monotonic() > until:
+            return {"state": "error", "why": "no answer from the drive"}
+        time.sleep(2)
+    try:
+        got = json.loads(said.read_text(encoding="utf-8"))
+        return got if isinstance(got, dict) else {"state": "error"}
+    except (OSError, ValueError) as exc:
+        return {"state": "error", "why": type(exc).__name__}
+
+
 def _uptime() -> float:
     try:
         return float(Path("/proc/uptime").read_text(encoding="ascii").split()[0])
@@ -463,6 +556,14 @@ def night_turn(cfg: dict[str, Any], *, clock: Callable[[], float] = time.time) -
             if ran:
                 save_state(load_state() | {"proved": True})
         elif listed is not None and end is not None:
+            if isinstance(listed.get("books"), dict):
+                start = datetime.fromtimestamp(end, ZoneInfo(night["zone"])) - timedelta(
+                    hours=night["hours"]
+                )
+                try:
+                    books_night(cfg, listed["books"], f"{start:%Y-%m-%d}")
+                except (OSError, http.client.HTTPException) as exc:
+                    print(f"books: {type(exc).__name__}: {exc}", file=sys.stderr)
             ran = work(cfg, workers=cores, until=end, listed=listed)
     except Exception:
         if end is None:  # a day it cannot report in is not a reason to stay on

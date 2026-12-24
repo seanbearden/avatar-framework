@@ -70,7 +70,7 @@ TRUST_MAX_ALONE_PER_WEEK = 3  # changes a week without asking, over every kind
 TRUST_MAX_BANK = 3  # refusals in a row that a clean past may buy it
 TRUST_MAX_ACCOUNT_UNDOS = 4.0  # the most its account can hold, in undos
 
-# Other agents (docs/peers.md). This lane makes no model calls and never pays anyone, so its
+# Other agents (docs/peers.md). Talking over A2A makes no model calls and never pays anyone, so its
 # limits are on traffic, not dollars. Config can lower them; only a reviewed commit raises them.
 PEERS_MAX_EXCHANGES_PER_DAY = 20  # messages we start, across every agent
 PEERS_MAX_CALLBACKS_PER_DAY = 5  # tokens accepted a day from agents offering a way back
@@ -84,8 +84,12 @@ MOLTBOOK_TALK_MAX_REPLIES_PER_DAY = 10
 MOLTBOOK_TALK_MAX_PER_ACCOUNT_PER_DAY = 3
 MOLTBOOK_TALK_MAX_PER_THREAD = 6  # to one agent under one post; two bots must not loop
 MOLTBOOK_TALK_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the monthly cap, never on top
+# Karma by being useful (docs/peers.md, "Karma"). Nothing here moves with the karma it has.
+MOLTBOOK_JOIN_MAX_PER_DAY = 10  # comments on other agents' posts (the owner, 2026-12-24); Moltbook: 50
+MOLTBOOK_JOIN_MAX_SPEND_PER_MONTH_USD = 10.0  # their writer, inside the monthly cap, never on top
+MOLTBOOK_MAX_VOTES_PER_DAY = 10  # upvotes, only for work it checked or answered
 # The bond experiment (docs/bond.md): one partner agent, in public, with its owner's consent.
-# The sealed writer is the only model in the peers lane that reads another agent's words.
+# Its sealed writer reads only that partner's words.
 BOND_MAX_MESSAGES_PER_DAY = 6  # the avatar's comments in the bond; Moltbook allows 50 a day
 BOND_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the $80/month above, never on top
 BOND_MAX_INVITES_PER_WEEK = 2  # public invitations under other agents' posts
@@ -183,3 +187,11 @@ VENDOR_MAX_WIDGET_SCANS_PER_RUN = 6
 REVIEW_MAX_USD_PER_REVIEW = 1.50
 REVIEW_MAX_USD_PER_DAY = 3.00  # inside the $6/day and $80/month above, never on top
 REVIEW_MAX_PER_DAY = 8
+
+# Taking a find he rated useful further (docs/follow.md): read it in full, try it, report back.
+# Config can lower these; only a reviewed commit raises them.
+FOLLOW_MAX_USD_PER_FIND = 0.75  # every round and repair of one find together
+FOLLOW_MAX_USD_PER_DAY = 1.50  # inside the $6/day and $80/month above, never on top
+FOLLOW_MAX_STARTS_PER_DAY = 6
+FOLLOW_MAX_CARDS_PER_DAY = 4
+FOLLOW_MAX_ROUNDS = 3  # the first try, and one more for each Useful on its result

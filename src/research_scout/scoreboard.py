@@ -81,11 +81,12 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .clock import parse_ts, utc_iso, week_span
 from .library import Library, on_trial
 from .tailwag import label_of
 
@@ -105,24 +106,14 @@ REPORT_CURSOR = "scoreboard:report"  # what /score says, as the last scout run w
 class ScoreboardConfig(BaseModel):
     """`scoreboard:` in config/delivery.yaml."""
 
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = True
     # Slots of one label before that label's own record weighs as much as the overall rate.
     prior_strength: float = Field(default=8.0, gt=0.0, le=1000.0)
     # How many waiting cards the feed looks at when it writes down what today's cards pushed
     # out.
     bench: int = Field(default=100, ge=1, le=500)
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
-def _when(ts: object) -> datetime | None:
-    try:
-        t = datetime.fromisoformat(str(ts))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 # ---- the slots he was shown ------------------------------------------------------------------
@@ -200,21 +191,21 @@ def slots(lib: Library, until: datetime) -> list[Slot]:
     # at, item, surface, kind, ts, known to have arrived, place among the cards of that moment
     shown: list[tuple[datetime, str, str, str, str, bool, int]] = []
     for item_id, (ts, sure) in _finds(lib).items():
-        at = _when(ts)
+        at = parse_ts(ts)
         if at is not None and at <= until:
             shown.append((at, item_id, "find", "find", ts, sure, 0))
     for r in lib.db.execute(
         "SELECT id, item_id, kind, state, ts FROM feed_cards "
         "WHERE state IN ('sent', 'unknown') AND kind != 'long_read' ORDER BY id"
     ):
-        at = _when(r["ts"])
+        at = parse_ts(r["ts"])
         if at is not None and at <= until:
             sure = r["state"] == "sent"
             shown.append((at, r["item_id"], "feed", str(r["kind"]), str(r["ts"]), sure, r["id"]))
     shown.sort(key=lambda s: (s[0], s[2] != "find", s[6], s[1]))  # a feed in its own order
     said: dict[str, list[tuple[datetime, str]]] = {}
     for r in lib.db.execute("SELECT item_id, ts, kind FROM feedback ORDER BY id"):
-        when = _when(r["ts"])
+        when = parse_ts(r["ts"])
         if when is not None and when <= until:
             said.setdefault(r["item_id"], []).append((when, str(r["kind"])))
     again: dict[str, list[datetime]] = {}
@@ -332,7 +323,7 @@ def note(
     have = {r["item_id"] for r in lib.db.execute("SELECT item_id FROM slots WHERE surface='find'")}
     today: list[tuple[InLine, str, str, bool]] = []  # card, surface, shown_at, write a row
     for item_id, (ts, _) in sorted(_finds(lib).items(), key=lambda f: (f[1][0], f[0])):
-        at = _when(ts)
+        at = parse_ts(ts)
         if at is None or at < day_start:
             continue
         lane, verdict = _judged(lib, item_id, "vet")
@@ -373,7 +364,7 @@ def note(
                 sd,
                 behind,
                 len(waiting),
-                _iso(now),
+                utc_iso(now),
                 MODEL,
             )
         )
@@ -479,7 +470,7 @@ def close_weeks(lib: Library, tz: tzinfo, now: datetime) -> list[str]:
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         [
                             (r.week, r.lane, r.slots, r.rated, r.useful, r.recorded)
-                            + (r.pushed_out, r.diff, r.diff_sq, r.pushed_out_sd, _iso(now))
+                            + (r.pushed_out, r.diff, r.diff_sq, r.pushed_out_sd, utc_iso(now))
                             for r in rows
                         ],
                     )
@@ -525,12 +516,6 @@ def _signed(x: float) -> str:
     return f"{0.0 if abs(x) < 0.05 else x:+.1f}"  # never "-0.0"
 
 
-def _span(week: str) -> str:
-    first = date.fromisoformat(week)
-    last = first + timedelta(days=6)
-    return f"{first:%a %b} {first.day} to {last:%a %b} {last.day}"
-
-
 def by_chance(total: LaneWeek, lanes: Sequence[LaneWeek]) -> tuple[int, float] | None:
     """(n, x): by chance alone a lane's number over n slots moves by about x either way. A
     lane's number runs over its slots with a record of what they pushed out, so those are the
@@ -570,9 +555,9 @@ def text(rows: Sequence[LaneWeek], *, so_far: bool = False) -> str:
         return ""
     total, lanes = rows[0], list(rows[1:])
     head = (
-        f"This week so far ({_span(total.week)})"
+        f"This week so far ({week_span(total.week)})"
         if so_far
-        else f"Scoreboard, week of {_span(total.week)}"
+        else f"Scoreboard, week of {week_span(total.week)}"
     )
     lines = [
         head,
@@ -621,11 +606,11 @@ def line(lib: Library, now: datetime | None = None) -> str | None:
         made = lib.db.execute(
             "SELECT MAX(made_at) AS at FROM lane_weeks WHERE week = ?", (total.week,)
         ).fetchone()
-        at = _when(made["at"])
+        at = parse_ts(made["at"])
         if at is None or now - at > STALE:
             return None
     out = (
-        f"Scoreboard, week of {_span(total.week)}: {total.useful} of {_cards(total.slots)} "
+        f"Scoreboard, week of {week_span(total.week)}: {total.useful} of {_cards(total.slots)} "
         f"useful ({total.per_slot:.2f} per slot)."
     )
     if len(lanes) > 1:
@@ -684,7 +669,7 @@ def run(
     if made:
         total = board(lib, made[-1])[0]
         out["push"] = (
-            f"Scoreboard, week of {_span(total.week)}",
+            f"Scoreboard, week of {week_span(total.week)}",
             f"{_cards(total.slots)} shown, {total.rated} rated, {total.useful} useful: "
             f"{total.per_slot:.2f} confirmed per slot. Send /score in Telegram for the lanes.",
         )

@@ -44,7 +44,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .legacy import (
     _div,
@@ -55,7 +55,7 @@ from .legacy import (
     verify_bundle,
 )
 from .replicas import ReplicaTarget, _aws_config, decrypt, encrypt, public_of, s3_credentials
-from .settings import load_yaml
+from .settings import SECTIONS, load_yaml, validated
 
 WRITER_ENV = "AVATAR_BURIED_WRITER"
 WRITER_PREFIX = "avatar-buried-writer-v1-"
@@ -88,6 +88,8 @@ class Host(ReplicaTarget):
 
 
 class BuriedConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     recipient: str = ""  # the buried key's age public half
     verify_key: str = ""  # checks the signatures (Ed25519 public key, hex)
@@ -160,7 +162,9 @@ class BuriedConfig(BaseModel):
 
 
 def load_buried_config(path: Path) -> BuriedConfig:
-    return BuriedConfig.model_validate(load_yaml(path).get("buried") or {})
+    return validated(
+        BuriedConfig, load_yaml(path), path, section="buried", sections=SECTIONS["memory"]
+    )
 
 
 # ---- keys -----------------------------------------------------------------------------------

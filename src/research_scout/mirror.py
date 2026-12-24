@@ -290,6 +290,10 @@ TABLES: dict[str, list[tuple[str, str]]] = {
         ("twin_met", "INT64"),
         ("told_at", "TIMESTAMP"),
         ("model", "STRING"),
+        ("need", "INT64"),
+        ("had", "INT64"),
+        ("twin_need", "INT64"),
+        ("twin_had", "INT64"),
     ],
     "goal_slots": [
         ("id", "INT64"),

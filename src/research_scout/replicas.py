@@ -30,12 +30,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .settings import load_yaml
+from .settings import SECTIONS, load_yaml, validated
 
 
 class ReplicaTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,30}$")
     endpoint: str  # e.g. https://<account>.r2.cloudflarestorage.com
     bucket: str
@@ -52,6 +54,8 @@ class ReplicaTarget(BaseModel):
 
 
 class ReplicaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     recipient: str = ""  # the owner's age public key, age1...; may be empty
     # The AWS body's age public key. Its private half is only in AWS Secrets Manager, so a copy
@@ -68,8 +72,9 @@ class ReplicaConfig(BaseModel):
 
 
 def load_replica_config(path: Path) -> ReplicaConfig:
-    data = load_yaml(path)
-    return ReplicaConfig.model_validate(data.get("replicas") or {})
+    return validated(
+        ReplicaConfig, load_yaml(path), path, section="replicas", sections=SECTIONS["memory"]
+    )
 
 
 class BlobStore(Protocol):

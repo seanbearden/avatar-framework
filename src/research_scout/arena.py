@@ -35,16 +35,17 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .caps import effective_caps
 from .interests import InterestModel
 from .judges.triage import GUIDANCE, JudgeError, TriageJudge, clean_guidance, prompt_tag
+from .judges.turns import MAX_CONSECUTIVE_ERRORS
 from .ledger import BudgetExceeded, Ledger, is_free
 from .library import Library
 from .modelconfig import ModelConfig, make_chat_model
-from .promote import MAX_CONSECUTIVE_ERRORS, Verdict, triage_version, verdict
-from .settings import load_yaml
+from .promote import Verdict, triage_version, verdict
+from .settings import load_yaml, validated
 
 LEADERBOARD_URL = "https://datasets-server.huggingface.co/filter"
 LEADERBOARD_DATASET = "lmarena-ai/leaderboard-dataset"
@@ -53,6 +54,8 @@ PREFIX = "openrouter/"
 
 
 class ArenaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     # How many free challengers to try per round.
     contestants: int = Field(default=3, ge=1, le=8)
@@ -86,7 +89,7 @@ class ArenaConfig(BaseModel):
 
 
 def load_arena_config(path: Path) -> ArenaConfig:
-    return ArenaConfig.model_validate(load_yaml(path))
+    return validated(ArenaConfig, load_yaml(path), path)
 
 
 # ---- what the world thinks: Arena's published leaderboard --------------------------------

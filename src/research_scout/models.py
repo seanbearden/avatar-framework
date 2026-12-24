@@ -23,8 +23,10 @@ class Item(BaseModel):
     extra: dict[str, Any] = Field(default_factory=dict, description="Source-specific fields")
 
     def content_hash(self) -> str:
-        """Changes when the substance changes (new arXiv version, edited README blurb)."""
-        h = hashlib.sha256(f"{self.title}\n{self.abstract}".encode())
+        """Changes when the substance changes (new arXiv version, edited README blurb), or when
+        a source says the item is worth reading again (`extra["again"]`, sources/github.py)."""
+        again = f"\n{self.extra['again']}" if self.extra.get("again") else ""
+        h = hashlib.sha256(f"{self.title}\n{self.abstract}{again}".encode())
         return h.hexdigest()[:16]
 
 

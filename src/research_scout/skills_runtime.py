@@ -25,10 +25,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .caps import SKILL_MAX_FETCHES, SKILL_MAX_SECONDS, SKILLS_MAX_PER_RUN
-from .settings import load_yaml
+from .settings import SECTIONS, load_yaml, validated
 from .skills.base import SKILLS, Skill, SkillError, SkillResult, rows, run_with
 
 STATE_CURSOR = "skills:runtime"
@@ -39,6 +39,8 @@ PUBLIC_CHARS = 1500
 
 
 class RunConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     seconds_per_skill: int = Field(default=30, ge=1, le=SKILL_MAX_SECONDS)
     max_skills: int = Field(default=SKILLS_MAX_PER_RUN, ge=0, le=SKILLS_MAX_PER_RUN)
@@ -46,7 +48,7 @@ class RunConfig(BaseModel):
 
 
 def load_run_config(path: Path) -> RunConfig:
-    return RunConfig.model_validate(load_yaml(path).get("run") or {})
+    return validated(RunConfig, load_yaml(path), path, section="run", sections=SECTIONS["skills"])
 
 
 class _Timeout(SkillError):

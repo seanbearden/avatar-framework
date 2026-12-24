@@ -85,8 +85,9 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .clock import parse_ts, utc_iso
 from .library import Library
 from .scoreboard import GRACE, Slot, lane_name, slots, week_of
 
@@ -98,6 +99,8 @@ NEVER = datetime.min.replace(tzinfo=UTC)
 
 class SharesConfig(BaseModel):
     """`shares:` in config/delivery.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     # How strongly a weight follows a lift: w = exp(gain * lift). At 6, a lane that confirms
@@ -112,18 +115,6 @@ class SharesConfig(BaseModel):
     half_life_weeks: float = Field(default=8.0, gt=0.0, le=520.0)
     # Slots of a full feed that go to the lane he has seen nothing from for the longest.
     explore: int = Field(default=1, ge=0, le=3)
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
-def _when(ts: object) -> datetime | None:
-    try:
-        t = datetime.fromisoformat(str(ts))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 def _end(tz: tzinfo, week: date) -> datetime:
@@ -267,7 +258,7 @@ def make(lib: Library, cfg: SharesConfig, m: float, tz: tzinfo, now: datetime) -
             "spread, made_at, model) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             [
                 (r.week, r.lane, r.slots, r.useful, r.expected, r.sd, r.lift, r.weight)
-                + (r.spread, _iso(now), MODEL)
+                + (r.spread, utc_iso(now), MODEL)
                 for r in rows
             ],
         )
@@ -296,7 +287,7 @@ def latest(lib: Library) -> tuple[list[LaneWeight], datetime | None]:
         )
         for r in found
     ]
-    made = [t for t in (_when(r["made_at"]) for r in found) if t is not None]
+    made = [t for t in (parse_ts(r["made_at"]) for r in found) if t is not None]
     return rows, max(made) if made else None
 
 
@@ -349,12 +340,12 @@ def choose(
     (the start of the feed's day) counts as seen today. At most half of the n cards come by
     the last slot, so a feed of one card shows the first of the weighted order.
 
-    `aim` is the lane of the week's goal (goal.py). One last slot of the feed then shows that
-    lane's best waiting card in place of the card the rule above gives the slot, when the lane
-    has no card in the feed so far and none among today's cards. It does not when the slot's
-    own card is of the lane `spare`, the goal's twin, which keeps every turn it has. The last
-    `extra` cards of the line are there for the goal alone: nothing else chooses them, and
-    the rest is chosen as if they were not in line."""
+    `aim` is the lane of the week's goal (goal.py). One last slot of the feed then shows one
+    more card of that lane, its best waiting card that is not in the feed so far, in place of
+    the card the rule above gives the slot. It does not when the slot's own card is of the
+    lane `spare`, the goal's twin, which keeps every turn it has. The last `extra` cards of
+    the line are there for the goal alone: nothing else chooses them, and the rest is chosen
+    as if they were not in line."""
     body = len(lanes) - max(0, min(extra, len(lanes)))
     n = max(0, min(n, body))
     in_order = sorted(range(body), key=lambda i: ((i + 1) / weights.get(lanes[i], 1.0), i))
@@ -375,7 +366,7 @@ def choose(
             pick = first[min(unseen, key=lambda x: (seen_at.get(x, NEVER), first[x]))]
         else:
             pick = next(i for i in in_order if i not in taken)
-        if aim is not None and not aimed and aim not in seen and lanes[pick] != spare:
+        if aim is not None and not aimed and lanes[pick] != spare:
             mine = next((i for i, x in enumerate(lanes) if x == aim and i not in taken), None)
             if mine is not None and mine != pick:
                 pick = mine
@@ -420,7 +411,7 @@ def note(
     at = dict(places or {})
     shown = Counter(lanes[i] for i in choice.picks)
     explored = Counter(lanes[i] for i in choice.explored)
-    made = _iso(now)
+    made = utc_iso(now)
     with lib.db:
         lib.db.execute("DELETE FROM feed_shares WHERE day = ?", (day,))
         lib.db.execute("DELETE FROM explore_slots WHERE day = ?", (day,))
@@ -438,7 +429,7 @@ def note(
             "VALUES (?,?,?,?,?,?)",
             [
                 (day, items[i], lanes[i], at.get(i, i + 1))
-                + (_iso(seen[lanes[i]]) if lanes[i] in seen else None, made)
+                + (utc_iso(seen[lanes[i]]) if lanes[i] in seen else None, made)
                 for i in choice.explored
             ],
         )
@@ -495,7 +486,7 @@ def moves_since(lib: Library, made: datetime) -> Moves:
     """The feeds claimed at or after `made`."""
     near = (made.astimezone(UTC).date() - timedelta(days=1)).isoformat()  # his day or UTC's
     rows = lib.db.execute("SELECT * FROM feed_shares WHERE day >= ?", (near,))
-    return _tally(lib, [r for r in rows if (_when(r["made_at"]) or NEVER) >= made])
+    return _tally(lib, [r for r in rows if (parse_ts(r["made_at"]) or NEVER) >= made])
 
 
 def _moved_words(name: str, m: Moves) -> list[str]:

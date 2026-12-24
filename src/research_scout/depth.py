@@ -42,11 +42,13 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .blobs import Blobs
+from .clock import utc_iso
 from .details import basis
 from .judges.vet import VERDICT_LABELS
 from .ratings import TICKET_TTL
@@ -82,6 +84,8 @@ Keyboard = list[list[dict[str, str]]]
 class DepthConfig(BaseModel):
     """`depth:` in config/delivery.yaml."""
 
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     # A card carries the paper's key figure when one was found (figures.py).
     figure: bool = True
@@ -105,16 +109,6 @@ class DepthConfig(BaseModel):
     plot: bool = True
     # A repository's card carries the avatar's own plot of how its stars arrived (stars.py).
     star_plot: bool = True
-
-
-class Blobs(Protocol):
-    def put(self, name: str, data: bytes, *, if_absent: bool = False) -> bool: ...
-    def get(self, name: str) -> bytes | None: ...
-    def list(self, prefix: str) -> list[str]: ...
-
-
-def _iso(ts: datetime) -> str:
-    return ts.astimezone(UTC).isoformat()
 
 
 def _line(text: object, limit: int) -> str:
@@ -259,7 +253,7 @@ def prepare(
     record = read_card(blobs, tid) or {}
     record.update(
         {
-            "expires_at": _iso(now + TICKET_TTL),
+            "expires_at": utc_iso(now + TICKET_TTL),
             "title": _line(item.title, 200),
             "url": item.url,
             "one": one_minute(item, vet, triage, link=link),
@@ -421,7 +415,7 @@ def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
         taps.append((m.group(2), name, m.group(1), m.group(3)) if m else ("", name, None, None))
     for stamp, name, tid, code in sorted(taps)[:MAX_TAPS_PER_SYNC]:
         out["read"] += 1
-        tapped = _iso(datetime.fromtimestamp(int(stamp) / 1000, UTC)) if stamp else None
+        tapped = utc_iso(datetime.fromtimestamp(int(stamp) / 1000, UTC)) if stamp else None
         item_id = items.get(tid or "") or asked.get(tid or "")
         if code not in CODES:
             outcome = "not a tap"
@@ -463,7 +457,7 @@ def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
             lib.db.execute(
                 "INSERT INTO depth_taps (name, ticket, code, item_id, tapped_at, outcome, seen_at) "
                 "VALUES (?,?,?,?,?,?,?)",
-                (name, tid, code, item_id, tapped, outcome, _iso(datetime.now(UTC))),
+                (name, tid, code, item_id, tapped, outcome, utc_iso(datetime.now(UTC))),
             )
     return out
 
@@ -478,7 +472,7 @@ def reached(lib: Library, since: datetime | None = None) -> dict[str, str]:
         "SELECT item_id, outcome, tapped_at FROM depth_taps "
         "WHERE item_id IS NOT NULL AND outcome IN ('one', 'five', 'source')"
     ):
-        if since is not None and str(r["tapped_at"] or "") < _iso(since):
+        if since is not None and str(r["tapped_at"] or "") < utc_iso(since):
             continue
         if ORDER.index(r["outcome"]) > ORDER.index(out.get(r["item_id"], "hook")):
             out[r["item_id"]] = r["outcome"]

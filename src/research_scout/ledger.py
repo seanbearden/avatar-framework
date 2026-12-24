@@ -16,12 +16,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from .caps import Caps
+from .clock import day_and_month, utc_iso
 from .library import Library
-
-ET = ZoneInfo("America/New_York")
 
 PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
@@ -103,13 +101,6 @@ def money(usd: float) -> str:
     return f"${usd:.4f}" if usd < 0.01 else f"${usd:.2f}"
 
 
-def _et_bounds(now: datetime) -> tuple[datetime, datetime]:
-    """Start of the current ET day and ET month, as aware datetimes."""
-    local = now.astimezone(ET)
-    day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return day, day.replace(day=1)
-
-
 @dataclass
 class Ledger:
     library: Library
@@ -124,7 +115,7 @@ class Ledger:
         learn_prices(self.library.model_prices())
 
     def _spent(self) -> tuple[float, float]:
-        day, month = _et_bounds(self.now)
+        day, month = day_and_month(self.now)
         end = self.now + timedelta(days=1)
         return self.library.spent_between(day, end), self.library.spent_between(month, end)
 
@@ -186,3 +177,12 @@ class Ledger:
             item_id=item_id,
         )
         return usd
+
+
+def spent_this_month(lib: Library, purpose: str, now: datetime) -> float:
+    """What the calls made for one purpose have cost since the first of the month, Eastern."""
+    row = lib.db.execute(
+        "SELECT COALESCE(SUM(usd), 0) FROM costs WHERE purpose=? AND ts >= ?",
+        (purpose, utc_iso(day_and_month(now)[1])),
+    ).fetchone()
+    return float(row[0])

@@ -6,11 +6,11 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .allowance import AllowanceConfig
 from .held import HeldConfig
-from .settings import load_yaml
+from .settings import load_yaml, validated
 
 ARENA_BASE_URL = "https://api.arena.ai"
 ANTHROPIC_HOST = "api.anthropic.com"
@@ -53,6 +53,8 @@ def gateway_misroute() -> str | None:
 
 
 class ModelSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     provider: Literal["anthropic", "vertex", "openrouter", "arena"] = "anthropic"
     model: str
@@ -102,6 +104,8 @@ class VettingConfig(ModelSpec):
 
 
 class ModelConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     triage: TriageConfig = Field(default_factory=TriageConfig)
     vetting: VettingConfig = Field(default_factory=VettingConfig)
 
@@ -113,7 +117,7 @@ class ModelConfig(BaseModel):
 
 
 def load_model_config(path: Path) -> ModelConfig:
-    return ModelConfig.model_validate(load_yaml(path))
+    return validated(ModelConfig, load_yaml(path), path)
 
 
 def make_chat_model(cfg: ModelSpec) -> Any:

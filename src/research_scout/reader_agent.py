@@ -185,6 +185,25 @@ def post(url: str, body: dict[str, Any]) -> None:
     _json(url, body)
 
 
+def _install(files: dict[str, bytes]) -> None:
+    """All of these files in place, or none. A checksum only says the bytes arrived: code that
+    this device's Python cannot compile would leave it dead, with no way to update itself. Every
+    file is on the disk before the first one is replaced, so a disk that fills changes nothing."""
+    for name, data in files.items():
+        if name.endswith(".py"):
+            compile(data, name, "exec")  # a SyntaxError or ValueError refuses the update
+    new = {name: HOME / f".{name}.new" for name in files}
+    try:
+        for name, data in files.items():
+            new[name].write_bytes(data)
+        for name, tmp in new.items():
+            tmp.replace(HOME / name)
+    except OSError:
+        for tmp in new.values():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def update(cfg: dict[str, Any]) -> bool:
     """True when a new version of this file was written (the caller exits and systemd restarts
     it). Only this file is ever replaced."""
@@ -197,10 +216,7 @@ def update(cfg: dict[str, Any]) -> bool:
     data = _get(cfg["manifest_url"].rsplit("/", 1)[0] + "/reader_agent.py")
     if hashlib.sha256(data).hexdigest() != files["reader_agent.py"]:
         raise ValueError("reader_agent.py: checksum does not match the manifest")
-    tmp = HOME / ".reader_agent.py.new"
-    tmp.write_bytes(data)
-    tmp.replace(HOME / "reader_agent.py")
-    (HOME / "version").write_text(str(manifest.get("version")), encoding="utf-8")
+    _install({"reader_agent.py": data, "version": str(manifest.get("version")).encode()})
     return True
 
 
@@ -211,7 +227,15 @@ def _installed_version() -> str:
         return ""
 
 
+# What the disk would not take (full), kept here until it does: a job already posted is not
+# run again while this process lives, and after a restart only those the disk could not hold.
+_held: dict[Path, dict[str, Any]] = {}
+
+
 def load_state() -> dict[str, Any]:
+    if HOME / STATE in _held:
+        held: dict[str, Any] = json.loads(json.dumps(_held[HOME / STATE]))
+        return held
     try:
         out: dict[str, Any] = json.loads((HOME / STATE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -220,9 +244,21 @@ def load_state() -> dict[str, Any]:
 
 
 def save_state(state: dict[str, Any]) -> None:
-    tmp = HOME / f".{STATE}.new"
-    tmp.write_text(json.dumps(state), encoding="utf-8")
-    tmp.replace(HOME / STATE)
+    """Never raises: a state the disk refuses is held in memory, and the log says so once."""
+    path, tmp = HOME / STATE, HOME / f".{STATE}.new"
+    try:
+        tmp.write_text(json.dumps(state), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)  # a half-written file only takes more room
+        except OSError:
+            pass
+        if path not in _held:
+            print(f"state: cannot save ({exc}); kept in memory until it can", file=sys.stderr)
+        _held[path] = json.loads(json.dumps(state))
+        return
+    _held.pop(path, None)
 
 
 def work(cfg: dict[str, Any], *, stop_after: int | None = None) -> int:

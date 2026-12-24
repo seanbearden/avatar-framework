@@ -33,6 +33,9 @@ def _pattern(keyword: str) -> re.Pattern[str]:
 class KeywordJudge:
     name = "keyword"
     version = "1"
+    # No model call and no money: run_judges writes its judgements in batches
+    # (Library.add_judgements). A judge without this is taken as paid, saved one at a time.
+    costs_nothing = True
 
     def judge(self, item: Item, interests: InterestModel) -> Judgement:
         max_w = max((p.weight for p in interests.problems), default=1.0)

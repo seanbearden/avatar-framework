@@ -31,13 +31,16 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import caps
 from . import workshop_talk as talk
+from .clock import utc_iso
+from .errtext import error_text
+from .failkind import classify
 from .library import Library
 from .modelconfig import ModelSpec
-from .settings import load_yaml
+from .settings import SECTIONS, load_yaml, validated
 from .workshop_agent import Fix, Issue
 from .workshop_policy import POLICY_FILES, Verdict, judge
 
@@ -62,11 +65,15 @@ class WorkshopModel(ModelSpec):
 
 
 class Topic(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     query: str  # GitHub issue search words
 
 
 class WorkshopConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     login: str = ACCOUNT
     model: WorkshopModel = Field(default_factory=WorkshopModel)
@@ -92,7 +99,6 @@ class WorkshopConfig(BaseModel):
     cooldown_days_after_close: int = Field(default=90, ge=30)
     days_between_prs_per_project: int = Field(default=30, ge=7)
     pause_after_closed_in_a_row: int = Field(default=3, ge=1, le=5)
-    policy_recheck_days: int = Field(default=7, ge=1)
     exclude_repos: list[str] = Field(default_factory=list)
     # Talking with maintainers (workshop_talk.py).
     ask_first: bool = True
@@ -104,19 +110,17 @@ class WorkshopConfig(BaseModel):
 
 def load_workshop_config(path: Path) -> WorkshopConfig:
     data = load_yaml(path)
-    return WorkshopConfig.model_validate(data.get("workshop", data))
+    if "workshop" not in data:  # the settings at the top, without the section
+        return validated(WorkshopConfig, data, path)
+    return validated(WorkshopConfig, data, path, section="workshop", sections=SECTIONS["workshop"])
 
 
 # ---- records ----------------------------------------------------------------------------
 
 
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
 def prs_since(lib: Library, start: datetime) -> int:
     row = lib.db.execute(
-        "SELECT COUNT(*) FROM workshop_prs WHERE opened_at >= ?", (_iso(start),)
+        "SELECT COUNT(*) FROM workshop_prs WHERE opened_at >= ?", (utc_iso(start),)
     ).fetchone()
     return int(row[0])
 
@@ -139,12 +143,12 @@ def closed_in_a_row(lib: Library) -> int:
 
 
 def spent_today(lib: Library, now: datetime) -> float:
-    from .ledger import ET
+    from .clock import ET
 
     day = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0)
     row = lib.db.execute(
         "SELECT COALESCE(SUM(usd), 0) FROM costs WHERE purpose = 'workshop' AND ts >= ?",
-        (_iso(day),),
+        (utc_iso(day),),
     ).fetchone()
     return float(row[0])
 
@@ -160,12 +164,12 @@ def repo_blocked(lib: Library, repo: str, now: datetime, cfg: WorkshopConfig) ->
     row = lib.db.execute(
         "SELECT cooldown_until FROM workshop_repos WHERE repo = ?", (repo,)
     ).fetchone()
-    if row and row["cooldown_until"] and row["cooldown_until"] > _iso(now):
+    if row and row["cooldown_until"] and row["cooldown_until"] > utc_iso(now):
         return f"cooling down until {row['cooldown_until'][:10]}"
     last = lib.db.execute(
         "SELECT MAX(opened_at) FROM workshop_prs WHERE repo = ?", (repo,)
     ).fetchone()[0]
-    if last and last > _iso(now - timedelta(days=cfg.days_between_prs_per_project)):
+    if last and last > utc_iso(now - timedelta(days=cfg.days_between_prs_per_project)):
         return "a pull request went to this project recently"
     if lib.db.execute(
         "SELECT 1 FROM workshop_prs WHERE repo = ? AND state = 'open'", (repo,)
@@ -196,7 +200,7 @@ def record_attempt(
         "INSERT INTO workshop_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (
             aid,
-            _iso(now),
+            utc_iso(now),
             issue.repo,
             issue.number,
             issue.url,
@@ -217,7 +221,7 @@ def save_verdict(lib: Library, repo: str, v: Verdict, now: datetime) -> None:
         """INSERT INTO workshop_repos (repo, checked_at, allowed, verdict) VALUES (?,?,?,?)
            ON CONFLICT(repo) DO UPDATE SET checked_at=excluded.checked_at,
            allowed=excluded.allowed, verdict=excluded.verdict""",
-        (repo, _iso(now), int(v.allowed), json.dumps(v.as_dict())),
+        (repo, utc_iso(now), int(v.allowed), json.dumps(v.as_dict())),
     )
     lib.db.commit()
 
@@ -416,17 +420,17 @@ def refresh_prs(
         except Exception:  # noqa: BLE001
             continue
         state = "merged" if data.get("merged") else data.get("state", "open")
-        when = data.get("merged_at") or data.get("closed_at") or _iso(now)
+        when = data.get("merged_at") or data.get("closed_at") or utc_iso(now)
         lib.db.execute(
             "UPDATE workshop_prs SET checked_at = ?, state = ?, state_at = ? WHERE url = ?",
-            (_iso(now), state, when if state != "open" else pr["state_at"], pr["url"]),
+            (utc_iso(now), state, when if state != "open" else pr["state_at"], pr["url"]),
         )
         if state == "closed":
-            until = _iso(now + timedelta(days=cfg.cooldown_days_after_close))
+            until = utc_iso(now + timedelta(days=cfg.cooldown_days_after_close))
             lib.db.execute(
                 """INSERT INTO workshop_repos (repo, checked_at, allowed, verdict, cooldown_until)
                    VALUES (?,?,0,'{}',?) ON CONFLICT(repo) DO UPDATE SET cooldown_until = ?""",
-                (pr["repo"], _iso(now), until, until),
+                (pr["repo"], utc_iso(now), until, until),
             )
         if state in out:
             out[state] += 1
@@ -492,7 +496,12 @@ def run_workshop(
         return WorkshopBudget(ledger, per_attempt=cfg.max_usd_per_attempt, today_left=today_left)
 
     # 1. A review on one of its pull requests comes first: that is the nearest thing to a merge.
-    rev = revise_one(lib, gh, cfg, sandbox=sandbox, chat=chat, budget=budget(), now=now)
+    try:
+        rev = revise_one(lib, gh, cfg, sandbox=sandbox, chat=chat, budget=budget(), now=now)
+    except Exception as exc:  # noqa: BLE001
+        if not classify(exc):
+            raise
+        return result | {"error": error_text(exc), "skipped": {}, "scoreboard": scoreboard(lib)}
     if rev:
         result["revision"] = rev
         today_left -= float(rev.get("usd", 0.0))
@@ -560,7 +569,13 @@ def run_workshop(
             skipped["someone is on it"] = skipped.get("someone is on it", 0) + 1
             continue
         tries += 1
-        out = attempt(lib, gh, cfg, cand, meta, verdict, comments, sandbox, chat, budget(), now)
+        try:
+            out = attempt(lib, gh, cfg, cand, meta, verdict, comments, sandbox, chat, budget(), now)
+        except Exception as exc:  # noqa: BLE001
+            if not classify(exc):
+                raise
+            result["error"] = error_text(exc)  # an outage: the issue stays open to a later run
+            break
         today_left -= float(out.get("usd", 0.0))
         if was_approved:
             talk.set_ask(lib, {"repo": cand.repo, "issue_number": cand.number}, "used", now)
@@ -640,16 +655,16 @@ def attempt(
             cand.repo,
             number,
             aid,
-            _iso(now),
+            utc_iso(now),
             "open",
-            _iso(now),
-            _iso(now),
+            utc_iso(now),
+            utc_iso(now),
             fix.title,
             fork,
             head,
             sha,
             cand.number,
-            _iso(now),
+            utc_iso(now),
         ),
     )
     lib.db.commit()
@@ -740,25 +755,35 @@ def revise_one(
             clone_url=f"https://github.com/{pr['repo']}",
             base_sha=pr["base_sha"],
         )
-        fix = fix_issue(
-            issue=issue,
-            tree=gh.tree(pr["repo"], pr["base_sha"]),
-            read=lambda p, _pr=pr, _c=carry: (
-                _c.get(p) or gh.file(_pr["fork"], p, ref=_pr["branch"])
-            ),
-            chat=chat,
-            model_id=cfg.model.model,
-            budget=budget,
-            sandbox=sandbox,
-            max_tokens=cfg.model.max_output_tokens,
-            max_tries=cfg.max_tries,
-            max_files=cfg.max_changed_files,
-            max_lines=cfg.max_changed_lines,
-            min_confidence=cfg.min_review_confidence,
-            start_paths=list(carry)[: cfg.max_changed_files + 3],
-            initial_feedback=talk.feedback_block(feedback),
-            carry=carry,
-        )
+        try:
+            fix = fix_issue(
+                issue=issue,
+                tree=gh.tree(pr["repo"], pr["base_sha"]),
+                read=lambda p, _pr=pr, _c=carry: (
+                    _c.get(p) or gh.file(_pr["fork"], p, ref=_pr["branch"])
+                ),
+                chat=chat,
+                model_id=cfg.model.model,
+                budget=budget,
+                sandbox=sandbox,
+                max_tokens=cfg.model.max_output_tokens,
+                max_tries=cfg.max_tries,
+                max_files=cfg.max_changed_files,
+                max_lines=cfg.max_changed_lines,
+                min_confidence=cfg.min_review_confidence,
+                start_paths=list(carry)[: cfg.max_changed_files + 3],
+                initial_feedback=talk.feedback_block(feedback),
+                carry=carry,
+            )
+        except Exception as exc:
+            if classify(exc):
+                # Nothing was answered: the review counts as unread again, for the next run.
+                lib.db.execute(
+                    "UPDATE workshop_prs SET feedback_seen = ? WHERE url = ?",
+                    (since.isoformat(), pr["url"]),
+                )
+                lib.db.commit()
+            raise
         status = "revised" if fix.status == "ready" else f"revision_{fix.status}"
         out: dict[str, Any] = {"pr": pr["url"], "status": status, "usd": fix.usd}
         if fix.status == "ready":

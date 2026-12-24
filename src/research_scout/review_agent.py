@@ -25,13 +25,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import fence
 from .caps import REVIEW_MAX_USD_PER_REVIEW
 from .errtext import error_text
 from .ledger import estimate_tokens, list_price
-from .settings import load_yaml
+from .settings import load_yaml, validated
 
 MAX_FILE_BYTES = 400_000  # a larger file is listed, not read
 MAX_TREE_BYTES = 80_000_000  # of text kept in memory
@@ -50,6 +50,8 @@ Severity = Literal["blocker", "should_fix", "minor"]
 
 
 class ReviewConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     model: str = "claude-opus-5-6"
     effort: Literal["low", "medium", "high", "xhigh"] = "medium"
@@ -60,7 +62,7 @@ class ReviewConfig(BaseModel):
 
 
 def load_review_config(path: Path) -> ReviewConfig:
-    return ReviewConfig.model_validate(load_yaml(path))
+    return validated(ReviewConfig, load_yaml(path), path)
 
 
 class ChangedFile(BaseModel):

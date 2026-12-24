@@ -1,73 +1,84 @@
 """One goal a week, set from its weakest number.
 
 The scoreboard says what each lane did with the slots it took (scoreboard.py). From the same
-slots the avatar sets itself one goal for the running week: one card, in one lane, that the owner
-rates useful. The lane is one of the two that have done so least often. This module picks it,
-says what is done for it that week and nowhere else, and says the Monday after whether the
-avatar got there. It calls no model.
+slots the avatar sets itself one goal for the running week: more cards that the owner rates useful,
+in one lane, than that lane brings him in an average week. The lane is one of the two that
+bring him the fewest. This module picks it, says what is done for it that week and nowhere
+else, and says the Monday after whether the avatar got there. It calls no model.
 
 The number
     A week is the scoreboard's week. The record is the last `window_weeks` weeks that have
     ended and have had their day of grace, counting those in which a card was shown: W of
-    them. For a lane L, h(L) is the number of those weeks in which he rated at least one card
-    of L useful. That is the goal's own event, counted over the past: a week in which the
-    lane brought him something, or one in which it did not. A count of events cannot be
-    raised by showing fewer cards, which a rate per slot can.
+    them. For a lane L, u(L) is the number of its cards shown in those weeks that he rated
+    useful, so u(L) / W is what the lane brings him in an average week. A count of useful
+    cards cannot be raised by showing fewer cards, which a rate per slot can.
+
+The goal
+    More than that average, in the running week: n(L) = floor(u(L) / W) + 1 cards of the lane,
+    shown in that week, that he rates useful. For a lane that brings him less than one a week
+    that is one card, and for a lane that brings him three and a half it is four.
+
+    The first rule (`useful-weeks@1`) asked for one card in every case. In the first week it
+    was live every lane with something in line had a card he rated useful by the week's
+    fourth day, so that goal would have been met before anything was done for it, or was no
+    goal at all.
 
 Which lane
     The lanes are the problems of the interest file. A lane is open to the week's goal when
     it has something in line (a card waiting for the feed, or an item the vetter has not
-    read), when none of its cards of the running week is rated useful yet, and when it was
-    not the goal in the last `rest_weeks` weeks. A goal for a lane with nothing in line would
-    be a sentence and no more, and the rest keeps one lane from holding the goal for good.
+    read), when its useful cards of the running week are still short of n(L), and when it
+    was not the goal in the last `rest_weeks` weeks. A goal for a lane with nothing in line
+    would be a sentence and no more, and the rest keeps one lane from holding the goal for
+    good.
 
-    The open lanes are put in order: lowest h first, then fewest useful cards in the record,
-    then a draw. The first two are the week's pair, and a second draw makes one of them the
-    goal. The other is its twin: nothing is done for it. Both draws are a hash of the week
-    and the lanes' names, so no run can steer them and every run gets the same answer.
+    The open lanes are put in order: fewest useful cards in the record first, then a draw.
+    The first two are the week's pair, and a second draw makes one of them the goal. The
+    other is its twin: nothing is done for it. Both draws are a hash of the week and the
+    lanes' names, so no run can steer them and every run gets the same answer.
 
     The second draw is what makes "it got there" mean something. The lane with the lowest
     count is partly a lane that had bad luck, so it does better the week after whatever is
     done, and a goal that always took the lowest lane would look like it worked. The twin
-    was picked by the same rule and left alone. If the trying changes nothing, then in a week
-    in which only one of the two gets there the draw has made that one the goal with chance
-    one half, given everything before that week. `/score` counts those weeks.
+    was picked by the same rule, has its own n, and is left alone. If the trying changes
+    nothing, then in a week in which only one of the two gets there the draw has made that
+    one the goal with chance one half, given everything before that week, whatever the two
+    lanes' own chances are. `/score` counts those weeks.
 
 The chance that is named
-    With nothing done, say a lane brings him a useful card in a whole week with chance p, at
-    an even rate through the week: a share f of a week then stays without one with chance
-    (1 - p) ** f. Before any record, p is taken to scatter around the average lane's share r
-    like a Beta distribution worth c = `prior_weeks` weeks. After h of W weeks that makes
+    With nothing done, say the lane's useful cards come at a rate of m a week, evenly through
+    the week, so that a share f of a week brings a Poisson number of them with mean m * f.
+    Before any record nothing is said about m beyond Jeffreys' prior for a rate, which is
+    proportional to m ** -0.5. After u useful cards in W weeks that makes
 
-        p ~ Beta(a, b),    a = h + c * r,    b = W - h + c * (1 - r),
-        r = (sum of h over the lanes + 1) / (K * W + 2)    for K lanes,
+        m ~ Gamma(shape u + 1/2, rate W),    with the mean (u + 1/2) / W.
 
-    with the mean (h + c * r) / (W + c): the lane's own share of weeks, pulled toward the
-    average lane's by c weeks of it. A goal is set when a share s of its week is gone
-    without a useful card of the lane, one day of seven on a Monday. The chance named is
-    that of one in the rest of the week, given the record and those quiet days:
+    A goal is set when a share s of its week is gone and the lane has k useful cards of that
+    week so far: one day of seven on a Monday. The number X still to come is Poisson with
+    mean m * (1 - s), and with m as uncertain as above X is negative binomial:
 
-        q = 1 - E[(1 - p) ** (1 - s)],    p ~ Beta(a, b + s)
-          = 1 - G(b + 1) * G(a + b + s) / (G(b + s) * G(a + b + 1)),    G the gamma function.
+        P(X = x) = G(a + x) / (G(a) * x!) * p ** a * (1 - p) ** x,
+        a = u + 1/2,    p = W / (W + 1 - s),    G the gamma function.
 
-    At s = 0 it is the mean above. Read it as a description of the record, named before
-    anything is done. It is too low where the lanes differ less than c stands for, and a
-    little low for two more reasons: a card of the days gone that he rates later counts for
-    the goal, and the lane has something in line today. The twins are the comparison that
-    needs none of this.
+    The chance named is that of the n - k cards the goal still needs, q = P(X >= n - k).
+    Read it as a description of the record, named before anything is done. The lanes are
+    not pulled toward one another: where a few lanes bring him many cards a week and others
+    none, the average lane describes neither kind (docs/want.md has the comparison). It is
+    off where his weeks differ more than a Poisson count does, and a little low for two more
+    reasons: a card of the days gone that he rates later counts for the goal, and the lane
+    has something in line today. The twins are the comparison that needs none of this.
 
 What is done for the goal
-    Two things, both bounded, both written down, both over once he rates a card of the lane
-    useful or the week ends.
+    Two things, both bounded, both written down, both over once the lane has its n useful
+    cards or the week ends.
 
     Looks. Of the extra looks by the vetter that his ratings earned (allowance.py), every
     other one goes to the goal's lane first, `looks` of them a week at most, counting from
     the look after the goal was set (`goal_looks`). They are paid from the same allowance.
 
     The last slot. In up to `slots` evening feeds of the week the feed's last slot (shares.py)
-    shows the best waiting card of the goal's lane, when the lane has no card in that feed or
-    among the day's finds (`goal_slots`). The slot is the one that otherwise goes to the lane
-    he has seen nothing from for the longest, so the feed gets no longer.
+    shows one more card of the goal's lane: its best waiting card that is not in that feed
+    already (`goal_slots`). The slot is the one that otherwise goes to the lane he has seen
+    nothing from for the longest, so the feed gets no longer.
 
     Neither is taken from the twin: where the look or the slot would have gone to the twin's
     lane by the usual rule, it still does.
@@ -86,7 +97,8 @@ What it cannot tell
     anything (docs/want.md has the simulation). And the number of weeks in which only one of
     the two got there is not fixed in advance, so the coin's percentage is a close guide, not
     an exact one. A goal that is met says nothing about what its cards pushed out: the
-    scoreboard charges the lane for every slot, the goal's included.
+    scoreboard charges the lane for every slot, the goal's included. A lane with nothing in
+    line gets no goal, though it is the weakest of all: nothing here can find it a card.
 """
 
 from __future__ import annotations
@@ -94,18 +106,21 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .clock import parse_ts, utc_iso
 from .library import Library
 from .scoreboard import Slot, lane_name, slots, week_of
 from .shares import due
 
-MODEL = "useful-weeks@1"
+MODEL = "above-average@1"
+PRIOR_CARDS = 0.5  # Jeffreys' prior for a rate: half a card in no time at all
 WEEK = timedelta(days=7)
 SET_DAYS = 3  # a goal is set up to this many days after the week's Sunday: by Wednesday
 FRESH = timedelta(days=8)  # an outcome older than this is no longer told as last week's
@@ -114,13 +129,11 @@ FRESH = timedelta(days=8)  # an outcome older than this is no longer told as las
 class GoalConfig(BaseModel):
     """`goal:` in config/delivery.yaml."""
 
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     # How many weeks back a lane's record is counted.
     window_weeks: int = Field(default=8, ge=1, le=52)
-    # Weeks of the average lane that are counted into the chance named with a goal. It is
-    # (how much one week varies) / (how far lanes are believed to differ) ** 2: 4 stands for
-    # lanes whose shares of weeks with a useful card scatter by about 0.2 around 0.3.
-    prior_weeks: float = Field(default=4.0, gt=0.0, le=52.0)
     # What is done for the goal's lane in its week, at most: last slots of evening feeds...
     slots: int = Field(default=3, ge=0, le=7)
     # ...and looks by the vetter, every other one of those the allowance pays for.
@@ -130,18 +143,6 @@ class GoalConfig(BaseModel):
     # Whether a draw between the two lowest lanes sets the goal and leaves the other alone.
     # Off, the goal is the lowest lane and nothing shows what a week brings without trying.
     twin: bool = True
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
-def _when(ts: object) -> datetime | None:
-    try:
-        t = datetime.fromisoformat(str(ts))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 def _span(tz: tzinfo, week: date) -> tuple[datetime, datetime]:
@@ -192,27 +193,29 @@ def standings(
     }
 
 
-def pooled(record: Mapping[str, Standing], weeks: int) -> float:
-    """r above: the share of weeks with a useful card in the average lane, never 0 or 1."""
-    return (sum(s.weeks for s in record.values()) + 1) / (len(record) * weeks + 2)
+def need(useful: int, weeks: int) -> int:
+    """n above: the useful cards of a week that are more than the lane's average week."""
+    return useful // max(1, weeks) + 1
 
 
-def chance(hits: int, weeks: int, r: float, prior_weeks: float, gone: float = 0.0) -> float:
-    """q above: what a lane's record gives as the chance of a useful card in the rest of a
-    week, when the share `gone` of it has passed without one."""
-    a = hits + prior_weeks * r
-    b = weeks - hits + prior_weeks * (1 - r)
-    if gone <= 0:
-        return a / (a + b)
-    if gone >= 1:
+def chance(useful: int, weeks: int, more: int, gone: float = 0.0) -> float:
+    """q above: what a lane's record of `useful` cards in `weeks` weeks gives as the chance of
+    at least `more` useful cards in the rest of a week, the share `gone` of it being over."""
+    if more <= 0:
+        return 1.0
+    left = 1.0 - gone
+    if left <= 0 or weeks <= 0:
         return 0.0
-    quiet = (
-        math.lgamma(b + 1)
-        + math.lgamma(a + b + gone)
-        - math.lgamma(b + gone)
-        - math.lgamma(a + b + 1)
+    a = useful + PRIOR_CARDS
+    p = weeks / (weeks + left)
+    log_p, log_rest = math.log(p), math.log1p(-p)
+    fewer = sum(
+        math.exp(
+            math.lgamma(a + x) - math.lgamma(a) - math.lgamma(x + 1) + a * log_p + x * log_rest
+        )
+        for x in range(more)
     )
-    return -math.expm1(quiet)
+    return min(1.0, max(0.0, 1.0 - fewer))
 
 
 def draw(*parts: str) -> int:
@@ -224,7 +227,7 @@ def order(week: str, record: Mapping[str, Standing], open_to: Collection[str]) -
     """The lanes a goal can be set for, the one with the lowest number first."""
     return sorted(
         open_to,
-        key=lambda x: (record[x].weeks, record[x].useful, draw("order", week, x), x),
+        key=lambda x: (record[x].useful, draw("order", week, x), x),
     )
 
 
@@ -270,9 +273,13 @@ class Goal:
     twin: str | None
     why: str
     weeks: int
-    hits: int
+    useful: int  # the lane's useful cards in those weeks
+    need: int  # the useful cards of its week that meet the goal
+    had: int  # of those, the ones it had when the goal was set
     chance: float
-    twin_hits: int
+    twin_useful: int
+    twin_need: int
+    twin_had: int
     twin_chance: float
     open_lanes: int
     idle: tuple[str, ...]
@@ -304,20 +311,24 @@ def _goal(r: Any) -> Goal:
         twin=None if r["twin"] is None else str(r["twin"]),
         why=str(r["why"]),
         weeks=n("weeks"),
-        hits=n("hits"),
+        useful=n("useful"),
+        need=n("need") or 1,  # a row of the first rule, which asked for one card
+        had=n("had"),
         chance=float(r["chance"] or 0.0),
-        twin_hits=n("twin_hits"),
+        twin_useful=n("twin_useful"),
+        twin_need=n("twin_need") or 1,
+        twin_had=n("twin_had"),
         twin_chance=float(r["twin_chance"] or 0.0),
         open_lanes=n("open_lanes"),
         idle=tuple(str(x) for x in json.loads(r["idle"] or "[]")),
         slots_cap=n("slots_cap"),
         looks_cap=n("looks_cap"),
-        starts_at=_when(r["starts_at"]) or never,
-        ends_at=_when(r["ends_at"]) or never,
-        set_at=_when(r["set_at"]) or never,
+        starts_at=parse_ts(r["starts_at"]) or never,
+        ends_at=parse_ts(r["ends_at"]) or never,
+        set_at=parse_ts(r["set_at"]) or never,
         said=r["said_at"] is not None,
-        dropped_at=_when(r["dropped_at"]) if r["dropped_at"] is not None else None,
-        judged_at=_when(r["judged_at"]) if r["judged_at"] is not None else None,
+        dropped_at=parse_ts(r["dropped_at"]) if r["dropped_at"] is not None else None,
+        judged_at=parse_ts(r["judged_at"]) if r["judged_at"] is not None else None,
         mine=Tally(n("shown"), n("rated"), n("got")),
         aimed=n("aimed"),
         looks=n("looks"),
@@ -414,7 +425,8 @@ def make(
     first, end = _span(tz, this)
     shown = slots(lib, now)
     weeks, record = standings(shown, lanes, tz, last, cfg.window_weeks)
-    done = {s.lane for s in shown if s.useful and first <= s.at < end}
+    had = Counter(s.lane for s in shown if s.useful and first <= s.at < end)
+    wanted = {x: need(record[x].useful, weeks) for x in lanes}
     since = (this - WEEK * cfg.rest_weeks).isoformat()
     resting = {
         str(r["lane"])
@@ -424,7 +436,7 @@ def make(
         )
     }
     idle = sorted(x for x in lanes if x not in in_line)
-    open_to = [x for x in lanes if x in in_line and x not in done and x not in resting]
+    open_to = [x for x in lanes if x in in_line and had[x] < wanted[x] and x not in resting]
     lane: str | None = None
     twin: str | None = None
     if late:
@@ -435,32 +447,33 @@ def make(
         why = "no card has been shown in the weeks it counts, so there is no number yet"
     elif not open_to:
         why = (
-            "no lane is open to one: each has nothing in line, has a useful card this week "
+            "no lane is open to one: each has nothing in line, is past its average week "
             "already, or had the goal in the last weeks"
         )
     else:
         why = ""
         lane, twin = pick(this.isoformat(), record, open_to, cfg.twin)
-    r = pooled(record, weeks) if record and weeks else 0.0
     gone = (today - this).days / 7  # the days of the week whose evening feed is behind it
 
-    def numbers(x: str | None) -> tuple[int | None, int | None, float | None]:
+    def numbers(x: str | None) -> tuple[int | None, int | None, int | None, int | None, Any]:
         if x is None:
-            return None, None, None
+            return None, None, None, None, None
         s = record[x]
-        return s.weeks, s.useful, round(chance(s.weeks, weeks, r, cfg.prior_weeks, gone), 4)
+        named = chance(s.useful, weeks, wanted[x] - had[x], gone)
+        return s.weeks, s.useful, wanted[x], had[x], round(named, 4)
 
     with lib.db:
         lib.db.execute("DELETE FROM weekly_goals WHERE week = ?", (this.isoformat(),))
         lib.db.execute(
-            "INSERT INTO weekly_goals (week, lane, twin, why, weeks, hits, useful, chance, "
-            "twin_hits, twin_useful, twin_chance, open_lanes, idle, slots_cap, looks_cap, "
-            "starts_at, ends_at, set_at, model) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO weekly_goals (week, lane, twin, why, weeks, hits, useful, need, had, "
+            "chance, twin_hits, twin_useful, twin_need, twin_had, twin_chance, open_lanes, "
+            "idle, slots_cap, looks_cap, starts_at, ends_at, set_at, model) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (this.isoformat(), lane, twin, why, weeks)
             + numbers(lane)
             + numbers(twin)
-            + (len(open_to), json.dumps(idle), cfg.slots, cfg.looks, _iso(first), _iso(end))
-            + (_iso(now), MODEL),
+            + (len(open_to), json.dumps(idle), cfg.slots, cfg.looks, utc_iso(first), utc_iso(end))
+            + (utc_iso(now), MODEL),
         )
     return on_file(lib, this.isoformat())
 
@@ -489,9 +502,9 @@ def judge(lib: Library, tz: tzinfo, now: datetime) -> list[Goal]:
                 "UPDATE weekly_goals SET judged_at = ?, shown = ?, rated = ?, got = ?, "
                 "aimed = ?, looks = ?, met = ?, twin_shown = ?, twin_rated = ?, twin_got = ?, "
                 "twin_met = ? WHERE week = ?",
-                (_iso(now), mine.shown, mine.rated, mine.useful, slots_used(lib, g.week))
-                + (looks_made(lib, g.week), int(mine.useful > 0), theirs.shown, theirs.rated)
-                + (theirs.useful, int(theirs.useful > 0), g.week),
+                (utc_iso(now), mine.shown, mine.rated, mine.useful, slots_used(lib, g.week))
+                + (looks_made(lib, g.week), int(mine.useful >= g.need), theirs.shown)
+                + (theirs.rated, theirs.useful, int(theirs.useful >= g.twin_need), g.week),
             )
     return [g for g in (on_file(lib, g.week) for g in open_rows) if g is not None]
 
@@ -503,7 +516,7 @@ def drop(lib: Library, now: datetime) -> int:
         cur = lib.db.execute(
             "UPDATE weekly_goals SET dropped_at = ? WHERE lane IS NOT NULL "
             "AND judged_at IS NULL AND dropped_at IS NULL",
-            (_iso(now),),
+            (utc_iso(now),),
         )
     return int(cur.rowcount or 0)
 
@@ -530,14 +543,15 @@ class Aim:
 
 def aim(lib: Library, now: datetime) -> Aim | None:
     """The running goal, for the feed and for the looks. None when there is none, and from
-    the moment he has rated a card of its lane useful this week: it got there."""
+    the moment he has rated as many cards of its lane useful this week as it asked for: it
+    got there."""
     g = running(lib, now)
     if g is None or g.lane is None:
         return None
-    if tally(slots(lib, now), g.lane, g.starts_at, g.ends_at).useful:
+    if tally(slots(lib, now), g.lane, g.starts_at, g.ends_at).useful >= g.need:
         return None
     since = lib.db.execute("SELECT looked_at FROM earned_looks ORDER BY id")
-    paid = sum(1 for r in since if (_when(r["looked_at"]) or g.set_at) > g.set_at)
+    paid = sum(1 for r in since if (parse_ts(r["looked_at"]) or g.set_at) > g.set_at)
     return Aim(
         week=g.week,
         lane=g.lane,
@@ -566,7 +580,7 @@ def note_slots(
             lib.db.executemany(
                 "INSERT INTO goal_slots (week, day, item_id, lane, place, made_at) "
                 "VALUES (?,?,?,?,?,?)",
-                [(week, day, item_id, lane, place, _iso(now)) for item_id, lane, place in cards],
+                [(week, day, item_id, lane, place, utc_iso(now)) for item_id, lane, place in cards],
             )
 
 
@@ -585,7 +599,7 @@ def note_look(
         lib.db.execute(
             "INSERT INTO goal_looks (week, looked_at, run_id, item_id, lane, verdict) "
             "VALUES (?,?,?,?,?,?)",
-            (week, _iso(now), run_id, item_id, lane, verdict),
+            (week, utc_iso(now), run_id, item_id, lane, verdict),
         )
 
 
@@ -626,21 +640,43 @@ def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _some(n: int, word: str) -> str:
+    """What a goal asks for: "one card", "4 cards"."""
+    return f"one {word}" if n == 1 else f"{n} {word}s"
+
+
+def _last(weeks: int) -> str:
+    """The weeks a record covers, in words."""
+    return "the last week with cards" if weeks == 1 else f"the last {weeks} weeks with cards"
+
+
+def _average(useful: int, weeks: int) -> str:
+    """A lane's useful cards in an average week of its record."""
+    return f"{useful / max(1, weeks):.1f}"
+
+
 def say(lib: Library, now: datetime) -> list[str]:
     """What the closing message of a feed adds: how the last goal ended, once, and the goal
     of the running week, once. The lane is named: the feed goes to his own chat."""
     out: list[str] = []
     done = last_judged(lib, now)
     if done is not None and not done.told and done.lane is not None:
-        end = "I got there." if done.met else "I did not get there."
+        end = "I got there" if done.met else "I did not get there"
+        if done.need > 1:  # a goal of one card is met or not; of more, by how many
+            end += f", with {done.mine.useful}"
         out.append(
-            f"Last week's goal was one item on {lane_name(done.lane)} that you rate useful: {end}"
+            f"Last week's goal was {_some(done.need, 'item')} on {lane_name(done.lane)} "
+            f"that you rate useful: {end}."
         )
     g = running(lib, now)
     if g is not None and not g.said and g.lane is not None:
-        out.append(
-            f"This week I am trying to find one item on {lane_name(g.lane)} that you rate useful."
+        aim_ = (
+            f"This week I am trying to find {_some(g.need, 'item')} on {lane_name(g.lane)} "
+            "that you rate useful."
         )
+        if g.need > 1:
+            aim_ += f" An average week of it brings you {_average(g.useful, g.weeks)}."
+        out.append(aim_)
     return out
 
 
@@ -650,11 +686,11 @@ def said(lib: Library, now: datetime) -> None:
     with lib.db:
         if done is not None and not done.told:
             lib.db.execute(
-                "UPDATE weekly_goals SET told_at = ? WHERE week = ?", (_iso(now), done.week)
+                "UPDATE weekly_goals SET told_at = ? WHERE week = ?", (utc_iso(now), done.week)
             )
         if g is not None and not g.said:
             lib.db.execute(
-                "UPDATE weekly_goals SET said_at = ? WHERE week = ?", (_iso(now), g.week)
+                "UPDATE weekly_goals SET said_at = ? WHERE week = ?", (utc_iso(now), g.week)
             )
 
 
@@ -707,15 +743,23 @@ def _running_words(lib: Library, g: Goal, tz: tzinfo, now: datetime) -> list[str
         among = (
             f"That is one of the two lowest among the {g.open_lanes} lanes a goal could be set for"
         )
+    if g.useful:
+        record = (
+            f"more than the {_average(g.useful, g.weeks)} it brings you in an average week "
+            f"({_n(g.useful, 'useful card')} in {_last(g.weeks)})"
+        )
+    else:
+        record = f"it brought you none in {_last(g.weeks)}"
+    had = f" It had {g.had} of them when the goal was set." if g.had else ""
     lines = [
         f"This week's goal, set {_day(g.set_at, tz)}",
-        f"One card on {lane_name(g.lane)} that you rate useful. Weeks in which the lane "
-        f"brought you one: {g.hits} of the last {g.weeks} with cards. {among}. By that record "
-        f"the rest of the week brings one {_pct(g.chance)} of the time with nothing done for it.",
+        f"{_cap(_some(g.need, 'card'))} on {lane_name(g.lane)} that you rate useful: {record}."
+        f"{had} {among}. By that record it gets there {_pct(g.chance)} of the time with "
+        "nothing done for it.",
         "What is done for it: every other extra look by the vetter goes to this lane first, "
         f"up to {g.looks_cap} this week, and the last card of up to "
-        f"{_n(g.slots_cap, 'evening feed')} is its best waiting card. Both stop once you rate "
-        "a card of it useful.",
+        f"{_n(g.slots_cap, 'evening feed')} is one more of its waiting cards. Both stop once "
+        f"you have rated {_some(g.need, 'card')} of it useful.",
     ]
     mine = tally(slots(lib, now), g.lane, g.starts_at, g.ends_at)
     so_far = (
@@ -723,14 +767,15 @@ def _running_words(lib: Library, g: Goal, tz: tzinfo, now: datetime) -> list[str
         f"{_n(slots_used(lib, g.week), 'card')} through the last slot. "
         f"{_cap(_seen_words(mine))}."
     )
-    if mine.useful:
+    if mine.useful >= g.need:
         so_far += " It got there, so nothing more is done for it this week."
     lines.append(so_far)
     if g.twin is not None:
         lines.append(
-            f"Its twin, with nothing done for it: {lane_name(g.twin)} ({g.twin_hits} of "
-            f"{g.weeks}, {_pct(g.twin_chance)}). A draw decided which of the two is the goal, "
-            "so the twin shows what a week brings without the trying."
+            f"Its twin, with nothing done for it: {lane_name(g.twin)}, which needs "
+            f"{_some(g.twin_need, 'card')} ({_average(g.twin_useful, g.weeks)} in an average "
+            f"week, {_pct(g.twin_chance)}). A draw decided which of the two is the goal, so "
+            "the twin shows what a week brings without the trying."
         )
     if g.idle:
         names = ", ".join(lane_name(x) for x in g.idle)
@@ -740,19 +785,24 @@ def _running_words(lib: Library, g: Goal, tz: tzinfo, now: datetime) -> list[str
 
 def _judged_words(g: Goal) -> list[str]:
     assert g.lane is not None
+
+    def asked(n: int) -> str:
+        return "" if n == 1 else f", where {n} useful cards were asked for"
+
     end = "got there" if g.met else "did not get there"
     seen = _seen_words(g.mine)
     through = f" ({g.aimed} through the goal's slot)" if g.aimed else ""
     lines = [
         f"The goal of {_week_words(g.week)}",
-        f"{lane_name(g.lane)}: {end}. {_cap(seen)}{through}; "
+        f"{lane_name(g.lane)}: {end}{asked(g.need)}. {_cap(seen)}{through}; "
         f"{_n(g.looks, 'look')} made for it. Its record had said {_pct(g.chance)}.",
     ]
     if g.twin is not None:
         twin_end = "got there" if g.twin_met else "did not get there"
         lines.append(
-            f"Its twin {lane_name(g.twin)}, with nothing done for it: {twin_end} "
-            f"({_seen_words(g.theirs)}). Its record had said {_pct(g.twin_chance)}."
+            f"Its twin {lane_name(g.twin)}, with nothing done for it: {twin_end}"
+            f"{asked(g.twin_need)} ({_seen_words(g.theirs)}). Its record had said "
+            f"{_pct(g.twin_chance)}."
         )
     return lines
 
@@ -829,7 +879,9 @@ def line(lib: Library, now: datetime) -> str | None:
         mine = tally(slots(lib, now), g.lane, g.starts_at, g.ends_at)
         where = "one of the two weakest lanes" if g.twin is not None else "the weakest lane"
         seen = _seen_words(mine, "that lane's")
-        parts.append(f"Goal of the week: one card you rate useful in {where}; so far {seen}.")
+        parts.append(
+            f"Goal of the week: {_some(g.need, 'card')} you rate useful in {where}; so far {seen}."
+        )
     done = last_judged(lib, now)
     if done is not None:
         parts.append(f"Last week's goal was {'met' if done.met else 'missed'}.")
@@ -856,6 +908,7 @@ def run(
     summary: dict[str, Any] = {"set": made is not None and made.lane is not None}
     if made is not None:
         summary["open"] = made.open_lanes
+        summary["idle"] = len(made.idle)
         summary["twin"] = made.twin is not None
         if made.lane is None:
             summary["why"] = made.why

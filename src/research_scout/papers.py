@@ -190,6 +190,18 @@ def select(sections: list[Section], budget: int = PAPER_BUDGET_CHARS) -> str:
     return "\n\n".join(parts)[:budget]
 
 
+def whole(sections: list[Section], budget: int) -> str:
+    """The body of a paper, every section in reading order, for the few papers that are read in
+    full. Only a paper longer than `budget` is cut, in the middle."""
+    parts = []
+    for s in sections:
+        if _END.search(s.heading):
+            break
+        if s.text and not _SKIP.search(s.heading):
+            parts.append(f"## {s.heading}\n{s.text}" if s.heading else s.text)
+    return cut_plain("\n\n".join(parts), budget)
+
+
 def cut_plain(text: str, budget: int = PAPER_BUDGET_CHARS) -> str:
     """Cut unstructured text (from a PDF): the opening, which holds the claims, and the end of
     the body before the references, which holds results, limitations and conclusions."""
@@ -262,8 +274,9 @@ class PaperReader:
         finally:
             self._last = self._clock()
 
-    def read(self, paper_id: str) -> tuple[str, str]:
+    def read(self, paper_id: str, full: int = 0) -> tuple[str, str]:
         """(text, kind): kind is "paper_html", "paper_pdf", or "" when nothing usable came back.
+        `full` asks for the whole body, up to that many characters, instead of the excerpt.
         With no text, kind is "paper_unreachable" when arXiv did not answer for one of the forms
         (no connection, or a "try later" status), which is not the paper's fault and may be
         different tomorrow. One is enough: many papers have no HTML form, so a PDF that did not
@@ -271,13 +284,14 @@ class PaperReader:
         down = False
         resp = self._get(HTML_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200:
-            text = select(html_sections(resp.text))
+            sections = html_sections(resp.text)
+            text = whole(sections, full) if full else select(sections)
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_html"
         down = resp is None or resp.status_code in TRY_LATER
         resp = self._get(PDF_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200 and len(resp.content) <= MAX_PDF_BYTES:
-            text = cut_plain(pdf_text(resp.content))
+            text = cut_plain(pdf_text(resp.content), full or PAPER_BUDGET_CHARS)
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_pdf"
         down = down or resp is None or resp.status_code in TRY_LATER

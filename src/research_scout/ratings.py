@@ -26,7 +26,9 @@ How a tap travels:
 
 What can be written this way: a rating, of one of the three kinds, of an item the avatar
 itself showed with a ticket. A tap for a ticket the library never issued is counted and
-ignored, and so is anything in `ratings/taps/` that is not shaped like a tap.
+ignored, and so is anything in `ratings/taps/` that is not shaped like a tap. A ticket can also
+stand for the result of something the avatar tried (follow.py); its rating is kept with the result
+and never counts as a rating of the find.
 """
 
 from __future__ import annotations
@@ -35,8 +37,10 @@ import json
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
+from .blobs import Blobs
+from .clock import utc_iso
 from .feedback import BUTTONS
 
 if TYPE_CHECKING:
@@ -44,6 +48,8 @@ if TYPE_CHECKING:
 
 TICKETS = "ratings/tickets/"
 TAPS = "ratings/taps/"
+# What a ticket stands for when it is the result of something it tried, not a find.
+RESULT_PREFIX = "follow:"
 # A card stays rateable this long. The chat bucket drops `ratings/` objects a little later
 # (infra/chat.tf), so the list `sync_taps` reads stays short.
 TICKET_TTL = timedelta(days=30)
@@ -66,16 +72,6 @@ _TAP = re.compile(r"^ratings/taps/([0-9a-f]{16})/(\d{13})-(ru|rn|rk)$")
 Keyboard = list[list[dict[str, str]]]
 
 
-class Blobs(Protocol):
-    def put(self, name: str, data: bytes, *, if_absent: bool = False) -> bool: ...
-    def get(self, name: str) -> bytes | None: ...
-    def list(self, prefix: str) -> list[str]: ...
-
-
-def _iso(ts: datetime) -> str:
-    return ts.astimezone(UTC).isoformat()
-
-
 # ---- the job's side: tickets and buttons --------------------------------------------------------
 
 
@@ -87,19 +83,21 @@ def ticket_for(lib: Library, chat_blobs: Blobs, item_id: str, now: datetime) -> 
     row = lib.db.execute(
         "SELECT ticket FROM rating_tickets WHERE item_id = ? AND expires_at >= ? "
         "ORDER BY expires_at DESC LIMIT 1",
-        (item_id, _iso(now + REUSE_MARGIN)),
+        (item_id, utc_iso(now + REUSE_MARGIN)),
     ).fetchone()
     if row is not None:
         return str(row["ticket"])
     tid = secrets.token_hex(8)
     expires = now + TICKET_TTL
     chat_blobs.put(
-        f"{TICKETS}{tid}.json", json.dumps({"expires_at": _iso(expires)}).encode(), if_absent=True
+        f"{TICKETS}{tid}.json",
+        json.dumps({"expires_at": utc_iso(expires)}).encode(),
+        if_absent=True,
     )
     with lib.db:
         lib.db.execute(
             "INSERT INTO rating_tickets (ticket, item_id, issued_at, expires_at) VALUES (?,?,?,?)",
-            (tid, item_id, _iso(now), _iso(expires)),
+            (tid, item_id, utc_iso(now), utc_iso(expires)),
         )
     return tid
 
@@ -168,6 +166,21 @@ def take_tap(
 # ---- the job's side again: taps into the library ------------------------------------------------
 
 
+def rate_result(lib: Library, follow_id: str, kind: str, at: str) -> str:
+    """His rating of a result. Kept apart from the ratings of finds: it says something about
+    the work done on a find, not about the pick."""
+    row = lib.db.execute("SELECT rating FROM follows WHERE id = ?", (follow_id,)).fetchone()
+    if row is None:
+        return "the result is gone"
+    if row["rating"] == kind:
+        return "same as before"
+    with lib.db:
+        lib.db.execute(
+            "UPDATE follows SET rating = ?, rated_at = ? WHERE id = ?", (kind, at, follow_id)
+        )
+    return "rated"
+
+
 def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
     """Record the taps not seen before as ratings. None when there is no chat bucket.
 
@@ -176,6 +189,7 @@ def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
     nothing."""
     if chat_blobs is None:
         return None
+
     seen = {r["name"] for r in lib.db.execute("SELECT name FROM rating_taps")}
     fresh = [n for n in chat_blobs.list(TAPS) if n not in seen]
     tickets = {
@@ -191,11 +205,14 @@ def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
         out["read"] += 1
         kind = CODES.get(code or "")
         item_id = tickets.get(tid or "")
-        tapped = _iso(datetime.fromtimestamp(int(stamp) / 1000, UTC)) if stamp else None
+        tapped = utc_iso(datetime.fromtimestamp(int(stamp) / 1000, UTC)) if stamp else None
         if kind is None:
             outcome = "not a tap"
         elif item_id is None:
             outcome = "unknown ticket"
+        elif item_id.startswith(RESULT_PREFIX):
+            # The result of something it tried (follow.py), not a find.
+            outcome = rate_result(lib, item_id.removeprefix(RESULT_PREFIX), kind, tapped or "")
         elif lib.get_item(item_id) is None:
             outcome = "the item is gone"
         else:
@@ -214,6 +231,6 @@ def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
             lib.db.execute(
                 "INSERT INTO rating_taps (name, ticket, kind, tapped_at, outcome, seen_at) "
                 "VALUES (?,?,?,?,?,?)",
-                (name, tid, kind, tapped, outcome, _iso(datetime.now(UTC))),
+                (name, tid, kind, tapped, outcome, utc_iso(datetime.now(UTC))),
             )
     return out

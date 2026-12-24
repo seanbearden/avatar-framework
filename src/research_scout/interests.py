@@ -7,13 +7,18 @@ free keyword judge and the GitHub queries; the statements are what an LLM judge 
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .settings import validated
 
 
 class Problem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     statement: str = Field(description="The problem in the owner's own words")
     keywords: list[str] = Field(default_factory=list)
@@ -28,12 +33,16 @@ class Problem(BaseModel):
 class Parked(BaseModel):
     """An interest the owner stated that no current source can serve. Recorded, never judged."""
 
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     statement: str
 
 
 class Feed(BaseModel):
     """An RSS or Atom feed to read. `official` marks a government or regulator feed."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=r"^[a-z0-9-]+$")
     url: str = Field(pattern=r"^https://")
@@ -43,11 +52,52 @@ class Feed(BaseModel):
 class RegisterQuery(BaseModel):
     """A Federal Register search: an agency (its slug on federalregister.gov) and a term."""
 
+    model_config = ConfigDict(extra="forbid")
+
     agency: str = Field(pattern=r"^[a-z0-9-]+$")
     term: str = Field(min_length=2)
 
 
+class GithubPopular(BaseModel):
+    """Popular repositories read whatever words they use, the way arXiv is read by category.
+
+    Two groups, both only while they are being worked on: any repository up to `days` old with
+    `min_stars` stars, on any subject, and any repository of any age that carries one of
+    `topics` (GitHub's own labels) and has that topic's number of stars.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    days: int = Field(default=120, ge=1, le=730)
+    min_stars: int = Field(default=1000, ge=10)
+    topics: dict[str, int] = Field(default_factory=dict, description="GitHub topic: stars needed")
+    # At most this many repositories the library has not seen are taken each run. The young ones
+    # and the topics take turns, each giving the ones gaining stars fastest for their age first.
+    # The rest wait for a later run.
+    per_run: int = Field(default=30, ge=1, le=200)
+    # A repository the library has is read again once it has this many times the stars it had
+    # when it was last read, and at least `min_stars` more. 0 turns it off.
+    again_factor: float = Field(default=0, ge=0)
+
+    @field_validator("again_factor")
+    @classmethod
+    def _factor(cls, v: float) -> float:
+        if 0 < v < 1.5:
+            raise ValueError("again_factor is 0 (off) or at least 1.5")
+        return v
+
+    @field_validator("topics")
+    @classmethod
+    def _topics(cls, v: dict[str, int]) -> dict[str, int]:
+        for topic, stars in v.items():
+            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", topic) or stars < 10:
+                raise ValueError(f"{topic}: a GitHub topic and at least 10 stars")
+        return v
+
+
 class InterestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     owner: str = "the owner"
     placeholder: bool = Field(
         default=False, description="True while the problems are guesses, not the owner's own words"
@@ -60,6 +110,7 @@ class InterestModel(BaseModel):
     # have at least `github_rising_min_stars` stars (sources/github.py). 0 turns it off.
     github_rising_days: int = Field(default=0, ge=0, le=730)
     github_rising_min_stars: int = Field(default=50, ge=1)
+    github_popular: GithubPopular | None = None  # off unless the file asks
     hackernews_queries: list[str] = Field(default_factory=list)
     hackernews_show_hn: bool = Field(default=False, description="Also read every Show HN post")
     hackernews_min_points: int = Field(default=20, ge=0)
@@ -88,4 +139,4 @@ class InterestModel(BaseModel):
 
 def load_interests(path: Path) -> InterestModel:
     with path.open(encoding="utf-8") as fh:
-        return InterestModel.model_validate(yaml.safe_load(fh))
+        return validated(InterestModel, yaml.safe_load(fh), path)

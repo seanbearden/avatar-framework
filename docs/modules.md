@@ -32,14 +32,18 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/accounts.py`](../src/research_scout/accounts.py) | What the avatar knows about its own accounts: plans, and what they include, and how its pull requests travel (docs/collector.md). |
 | [`research_scout/allowance.py`](../src/research_scout/allowance.py) | What it earns, second piece: dollars for exploration. |
 | [`research_scout/arena.py`](../src/research_scout/arena.py) | The scout's own model arena. |
+| [`research_scout/blobs.py`](../src/research_scout/blobs.py) | What the avatar needs from a bucket, and the two reads every service makes of one. |
 | [`research_scout/bond_config.py`](../src/research_scout/bond_config.py) | Settings of the bond experiment (docs/bond.md), under `peers.moltbook.bond` in config/peers.yaml. |
 | [`research_scout/boundary.py`](../src/research_scout/boundary.py) | Boundary watch: say so whenever the avatar's limits get wider, whoever widened them. |
 | [`research_scout/box_agent.py`](../src/research_scout/box_agent.py) | The avatar's agent on a lab box: a spare computer at home that runs the lab's SpinSAT experiments (docs/box.md). |
+| [`research_scout/box_usb.py`](../src/research_scout/box_usb.py) | Backs up a lab box's recordings to a USB drive (docs/kalshi-books.md). |
 | [`research_scout/buried.py`](../src/research_scout/buried.py) | The buried memory: the avatar's memory in pieces at several companies, found again from a key. |
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |
 | [`research_scout/car.py`](../src/research_scout/car.py) | The avatar in the owner's car (docs/car.md): a read-only look at his Tesla through the Fleet API. |
 | [`research_scout/card_sign.py`](../src/research_scout/card_sign.py) | Signed A2A Agent Cards (A2A spec section 8.4; docs/ai-security.md). |
 | [`research_scout/charts.py`](../src/research_scout/charts.py) | The chart scout (docs/charts.md): named chart patterns on daily bars, logged as paper forecasts and scored on calibration. |
+| [`research_scout/claude_parse.py`](../src/research_scout/claude_parse.py) | One structured question to Claude over the Anthropic API: a prompt in, a checked object out. |
+| [`research_scout/clock.py`](../src/research_scout/clock.py) | The few ways this package writes, reads and cuts time, in one place. |
 | [`research_scout/cloud.py`](../src/research_scout/cloud.py) | Cloud persistence for the library: one SQLite file in a Cloud Storage bucket. |
 | [`research_scout/depth.py`](../src/research_scout/depth.py) | The ladder: from a one-line hook down to the source, one tap a rung, and how far he went. |
 | [`research_scout/details.py`](../src/research_scout/details.py) | Extra evidence for vetting, fetched only for the few items that are escalated. |
@@ -47,6 +51,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/errtext.py`](../src/research_scout/errtext.py) | Error text that is safe to log, store and show. |
 | [`research_scout/evaluate.py`](../src/research_scout/evaluate.py) | Compare two judge versions on the same library items. |
 | [`research_scout/experiments.py`](../src/research_scout/experiments.py) | The experiment list: claims a computer could test, kept in one place. |
+| [`research_scout/failkind.py`](../src/research_scout/failkind.py) | What kind of outage an error is, told from its words. |
 | [`research_scout/feedback.py`](../src/research_scout/feedback.py) | Rating from the notification: one tap on the phone becomes a rating in the library. |
 | [`research_scout/fence.py`](../src/research_scout/fence.py) | Fencing strangers' text before a model reads it (docs/ai-security.md). |
 | [`research_scout/figures.py`](../src/research_scout/figures.py) | A picture on the card: the paper's own key figure, by its address. |
@@ -54,12 +59,15 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/gateway.py`](../src/research_scout/gateway.py) | Paid challengers from other labs, through Arena's gateway. |
 | [`research_scout/goal.py`](../src/research_scout/goal.py) | One goal a week, set from its weakest number. |
 | [`research_scout/held.py`](../src/research_scout/held.py) | The held pile: what the vetter called promising but thin, followed until it is settled. |
+| [`research_scout/httpd.py`](../src/research_scout/httpd.py) | What every web service here owes a stranger's request: an answer, whatever it holds. |
 | [`research_scout/interests.py`](../src/research_scout/interests.py) | the owner's interest model: a YAML file he writes and edits in plain words. |
+| [`research_scout/jobwatch.py`](../src/research_scout/jobwatch.py) | GitHub refusing to start jobs: tell the owner once, and start his builds again when it is over. |
 | [`research_scout/judges/__init__.py`](../src/research_scout/judges/__init__.py) | Importing this package registers the built-in judges. |
 | [`research_scout/judges/base.py`](../src/research_scout/judges/base.py) | Judge plug-ins. |
 | [`research_scout/judges/house_rules.py`](../src/research_scout/judges/house_rules.py) | The parts of the judges' fixed rules that say something about the owner himself. |
 | [`research_scout/judges/keyword.py`](../src/research_scout/judges/keyword.py) | Keyword judge: the free baseline every later judge has to beat. |
 | [`research_scout/judges/triage.py`](../src/research_scout/judges/triage.py) | Triage judge: a cheap model reads the title and abstract against the owner's stated problems. |
+| [`research_scout/judges/turns.py`](../src/research_scout/judges/turns.py) | Run one paid judge over items, one after the other, until it is done or has to stop. |
 | [`research_scout/judges/vet.py`](../src/research_scout/judges/vet.py) | Vetting judge: a stronger model takes a second, sceptical look at what triage escalated. |
 | [`research_scout/lab_worker.py`](../src/research_scout/lab_worker.py) | The lab's worker: runs one experiment and prints the result as JSON. |
 | [`research_scout/labplot.py`](../src/research_scout/labplot.py) | The avatar's own plot: every run of its lab, solve time against size. |
@@ -73,6 +81,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/moltbook_solver.py`](../src/research_scout/moltbook_solver.py) | Reading Moltbook's verification challenge with a model, when the rules cannot. |
 | [`research_scout/net_agent.py`](../src/research_scout/net_agent.py) | The avatar's agent on a network watcher: an older Raspberry Pi wired to the router (docs/netwatch.md). |
 | [`research_scout/outside.py`](../src/research_scout/outside.py) | The watcher outside Google: decides when the avatar moves to AWS, and when it comes back. |
+| [`research_scout/pace.py`](../src/research_scout/pace.py) | A lane that has had nothing for the owner in two weeks slows down to once a week. |
 | [`research_scout/papers.py`](../src/research_scout/papers.py) | Full text of an arXiv paper, cut down to the parts a sceptical reader needs. |
 | [`research_scout/peers_a2a.py`](../src/research_scout/peers_a2a.py) | A2A v1.0 messages and cards through the official SDK's types (a2a-sdk, Linux Foundation, Apache-2.0). |
 | [`research_scout/pi_agent.py`](../src/research_scout/pi_agent.py) | The avatar's agent on a Raspberry Pi (docs/hardware.md). |
@@ -101,7 +110,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/base.py`](../src/research_scout/sources/base.py) | Source plug-ins. |
 | [`research_scout/sources/federalregister.py`](../src/research_scout/sources/federalregister.py) | Federal Register source: new US federal rules and proposed rules, by agency and search term. |
 | [`research_scout/sources/feeds.py`](../src/research_scout/sources/feeds.py) | Feed source: RSS 2.0 and Atom feeds named in the interest model. |
-| [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found two ways. |
+| [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found three ways. |
 | [`research_scout/sources/hackernews.py`](../src/research_scout/sources/hackernews.py) | Hacker News source: where new tools are shown before they are mainstream. |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |

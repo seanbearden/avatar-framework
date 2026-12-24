@@ -13,15 +13,22 @@ says so.
 What a job runs is decided here, not by the model: install the project (pip, in a fresh venv),
 then `python -m pytest` on test files that exist in the repository. The model only chooses which
 test files. It cannot name a command.
+
+The follow-through (follow.py) uses the same sandbox for one more kind of job, a script: a short
+Python program the avatar wrote to try one claim, or to use one project the way its README says.
+`run_script` runs it in the same place with the same nothing to steal, and hands back what it
+printed. There `before` is the project's own tests and `after` is the script.
 """
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -30,11 +37,18 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
+from urllib.parse import urlsplit, urlunsplit
 
 OUTPUT_TAIL = 6000  # characters of each step's output kept
 INSTALL_TIMEOUT_S = 600
 TEST_TIMEOUT_S = 600
+# A script job has to end inside the sandbox job's 1,500 seconds (infra/workshop.tf), installs
+# and the project's own tests included.
+SCRIPT_TIMEOUT_S = 600
+SCRIPT_INSTALL_TIMEOUT_S = 180  # per attempt; there are up to four
+SCRIPT_TESTS_TIMEOUT_S = 180
+SCRIPT_PACKAGES = frozenset({"numpy", "scipy"})
 _SAFE_TEST = re.compile(r"^[A-Za-z0-9_./-]+\.py(::[A-Za-z0-9_\[\]-]+)?$")
 
 
@@ -52,8 +66,20 @@ class SandboxJob:
     archive: str = ""
     extras: str = ""
     system_site: bool = False
+    # A script job (follow.py): the program to run, and what to install for it. With a
+    # `clone_url` the project is installed first; without one the script stands alone.
+    script: str = ""
+    packages: list[str] = field(default_factory=list)
 
     def validate(self) -> None:
+        if not set(self.packages) <= SCRIPT_PACKAGES:
+            raise ValueError(f"packages must be from {sorted(SCRIPT_PACKAGES)}")
+        if self.script and (self.archive or self.files):
+            raise ValueError("a script job takes no archive and no patch")
+        if self.script and not self.clone_url:
+            if self.sha or self.tests:
+                raise ValueError("a script on its own has no commit and no tests")
+            return
         if self.archive:
             if not re.fullmatch(r"jobs/[0-9a-f]{32}\.tar\.gz", self.archive):
                 raise ValueError("archive must be jobs/<id>.tar.gz in the sandbox bucket")
@@ -67,7 +93,8 @@ class SandboxJob:
             if not _SAFE_TEST.match(t) or ".." in t.split("/"):
                 raise ValueError(f"not a test path: {t!r}")
         for p in self.files:
-            if p.startswith("/") or ".." in p.split("/") or p.startswith(".github/"):
+            parts = p.split("/")
+            if {"", ".", ".."} & set(parts) or parts[0] == ".github":
                 raise ValueError(f"not a writable path: {p!r}")
 
 
@@ -90,7 +117,9 @@ class SandboxResult:
 
     @property
     def fails_before_passes_after(self) -> bool:
-        return bool(self.ok and self.before is not None and self.before.exit_code != 0)
+        """Only a test that ran and failed (pytest's 1), or could not be imported (2), counts.
+        One that was not found (4, 5) or ran out of time says nothing about the patch."""
+        return bool(self.ok and self.before is not None and self.before.exit_code in (1, 2))
 
     def summary(self) -> str:
         lines = [f"setup: {'ok' if all(s.exit_code == 0 for s in self.setup) else 'failed'}"]
@@ -123,26 +152,37 @@ class Sandbox(Protocol):
 # ---- inside the sandbox ------------------------------------------------------------------
 
 
+def _tail(f: IO[bytes]) -> str:
+    size = f.seek(0, os.SEEK_END)
+    f.seek(max(0, size - 4 * OUTPUT_TAIL))
+    return f.read().decode("utf-8", "replace")
+
+
 def _run(name: str, argv: list[str], cwd: Path, timeout: int, env: dict[str, str]) -> StepResult:
+    """One command and whatever it started: they end together. Its output goes to files, so a
+    child that keeps them open holds nothing up, and a flood is never read whole."""
     t0 = time.monotonic()
-    try:
-        p = subprocess.run(  # noqa: S603 - argv built here, never from the model
-            argv,
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        p = subprocess.Popen(  # noqa: S603 - argv built here, never from the model
+            argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr, start_new_session=True
         )
-        out, code = (p.stdout or "") + (p.stderr or ""), p.returncode
-    except subprocess.TimeoutExpired as exc:
-        partial = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else ""
-        out, code = (
-            f"timed out after {timeout}s\n{exc.stdout if isinstance(exc.stdout, str) else partial}",
-            124,
-        )
-    return StepResult(name, code, round(time.monotonic() - t0, 1), str(out)[-OUTPUT_TAIL:])
+        late = ""
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            late, code = f"timed out after {timeout}s\n", 124
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        out = late + _tail(stdout) + _tail(stderr)
+    return StepResult(name, code, round(time.monotonic() - t0, 1), out[-OUTPUT_TAIL:])
+
+
+def _without_login(value: str) -> str:
+    """A URL without the user name and password that may be written into it."""
+    u = urlsplit(value)
+    return urlunsplit(u._replace(netloc=u.netloc.rpartition("@")[2]))
 
 
 def _clean_env(venv: Path) -> dict[str, str]:
@@ -166,6 +206,9 @@ def _clean_env(venv: Path) -> dict[str, str]:
         "PIP_INDEX_URL",
     }
     env = {k: v for k, v in os.environ.items() if k in keep}
+    for k in env:
+        if k == "PIP_INDEX_URL" or k.upper() in ("HTTP_PROXY", "HTTPS_PROXY"):
+            env[k] = _without_login(env[k])
     env["PATH"] = f"{venv / 'bin'}:{env.get('PATH', '/usr/bin:/bin')}"
     env["VIRTUAL_ENV"] = str(venv)
     env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
@@ -207,6 +250,17 @@ def _unpack(data: bytes, root: Path) -> None:
                 src = tar.extractfile(m)
                 if src is not None:
                     dest.write_bytes(src.read())
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    """The patch, into the checkout and nowhere else: the project may have brought links."""
+    inside = root.resolve()
+    for path, content in files.items():
+        dest = root / path
+        if not dest.resolve().is_relative_to(inside):
+            raise ValueError(f"{path!r} leads out of the repository through a link")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
 
 
 def run_job(job: SandboxJob, workdir: Path, archive: bytes | None = None) -> SandboxResult:
@@ -270,14 +324,64 @@ def run_job(job: SandboxJob, workdir: Path, archive: bytes | None = None) -> San
         return failed("could not install pytest")
 
     pytest = ["python", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *job.tests]
+    chosen = {t.split("::")[0] for t in job.tests}
     before = None
-    if job.baseline:
-        before = _run("tests before", pytest, root, TEST_TIMEOUT_S, env)
-    for path, content in job.files.items():
-        dest = root / path
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
+    try:
+        if job.baseline:
+            # With the patch's own tests, without the rest of it: that is what they have to show.
+            _write(root, {p: text for p, text in job.files.items() if p in chosen})
+            before = _run("tests before", pytest, root, TEST_TIMEOUT_S, env)
+        _write(root, job.files)
+    except ValueError as exc:
+        return failed(str(exc))
     after = _run("tests after", pytest, root, TEST_TIMEOUT_S, env)
+    return SandboxResult(job.id, after.exit_code == 0, before, after, setup)
+
+
+def run_script(job: SandboxJob, workdir: Path) -> SandboxResult:
+    """A script job: the project if there is one, its own tests, then the script."""
+    job.validate()
+    root = workdir / "repo"
+    root.mkdir(parents=True)
+    venv = workdir / "venv"
+    env = _clean_env(venv)
+    git_env = {**env, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    setup: list[StepResult] = []
+
+    def failed(msg: str) -> SandboxResult:
+        return SandboxResult(job.id, False, None, None, setup, msg)
+
+    def did(name: str, argv: list[str], where: Path, limit: int, use: dict[str, str]) -> bool:
+        setup.append(_run(name, argv, where, limit, use))
+        return setup[-1].exit_code == 0
+
+    if not did("venv", [sys.executable, "-m", "venv", str(venv)], workdir, 120, git_env):
+        return failed("could not make a virtualenv")
+    pip = ["python", "-m", "pip", "install", "-q"]
+    if job.packages and not did("packages", [*pip, *sorted(job.packages)], root, 300, env):
+        return failed("could not install the packages")
+    before = None
+    if job.clone_url:
+        for name, argv in (
+            ("git init", ["git", "init", "-q"]),
+            ("fetch", ["git", "fetch", "-q", "--depth", "1", job.clone_url, job.sha]),
+            ("checkout", ["git", "checkout", "-q", "FETCH_HEAD"]),
+        ):
+            if not did(name, argv, root, 300, git_env):
+                return failed(f"{name} failed")
+        argvs = _install_argvs(root)
+        if not argvs:
+            return failed("the project has nothing to install with pip")
+        if not any(did("install " + a[-1], a, root, SCRIPT_INSTALL_TIMEOUT_S, env) for a in argvs):
+            return failed("the project did not install")
+        if job.tests and did("pytest", [*pip, "pytest"], root, 180, env):
+            tests = ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *job.tests]
+            before = _run("the project's tests", tests, root, SCRIPT_TESTS_TIMEOUT_S, env)
+    # Outside the checkout, so nothing in the project is imported by standing next to it.
+    alone = workdir / "script"
+    alone.mkdir()
+    (alone / "try.py").write_text(job.script, encoding="utf-8")
+    after = _run("script", ["python", "-I", "try.py"], alone, SCRIPT_TIMEOUT_S, env)
     return SandboxResult(job.id, after.exit_code == 0, before, after, setup)
 
 
@@ -303,6 +407,8 @@ class LocalSandbox:
                 if job.archive:
                     data = self.bucket.get(job.archive) if self.bucket is not None else None
                     return self._runner(job, Path(tmp), data)  # type: ignore[no-any-return]
+                if job.script:
+                    return run_script(job, Path(tmp))
                 return self._runner(job, Path(tmp))  # type: ignore[no-any-return]
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -337,7 +443,8 @@ class CloudRunSandbox:
         creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
         return AuthorizedSession(creds)  # type: ignore[no-untyped-call,unused-ignore]
 
-    def run(self, job: SandboxJob) -> SandboxResult:
+    def start(self, job: SandboxJob) -> str:
+        """Start the job and do not wait. Returns why it could not start, or ""."""
         job.validate()
         name = f"jobs/{job.id}.json"
         self.bucket.put(name, json.dumps(asdict(job)).encode())
@@ -351,13 +458,21 @@ class CloudRunSandbox:
                 }
             },
         )
-        if getattr(r, "status_code", 200) >= 300:
-            return SandboxResult(job.id, False, None, None, [], f"could not start: {r.status_code}")
+        code = getattr(r, "status_code", 200)
+        return f"could not start: {code}" if code >= 300 else ""
+
+    def result(self, job_id: str) -> SandboxResult | None:
+        """What a started job wrote, or None while it has written nothing."""
+        raw = self.bucket.get(f"results/{job_id}.json")
+        return SandboxResult.from_dict(json.loads(raw)) if raw else None
+
+    def run(self, job: SandboxJob) -> SandboxResult:
+        if why := self.start(job):
+            return SandboxResult(job.id, False, None, None, [], why)
         deadline = time.monotonic() + self.wait_s
         while time.monotonic() < deadline:
-            raw = self.bucket.get(f"results/{job.id}.json")
-            if raw:
-                return SandboxResult.from_dict(json.loads(raw))
+            if (found := self.result(job.id)) is not None:
+                return found
             self._sleep(15)
         return SandboxResult(job.id, False, None, None, [], "no result in time")
 
@@ -370,8 +485,11 @@ def sandbox_main(job_uri: str, bucket: Any, workdir: Path) -> SandboxResult:
         raise FileNotFoundError(name)
     job = SandboxJob(**json.loads(raw))
     try:
-        archive = bucket.get(job.archive) if job.archive else None
-        result = run_job(job, workdir, archive)
+        if job.script:
+            result = run_script(job, workdir)
+        else:
+            archive = bucket.get(job.archive) if job.archive else None
+            result = run_job(job, workdir, archive)
     except Exception as exc:  # noqa: BLE001 - the caller needs a result either way
         result = SandboxResult(job.id, False, None, None, [], f"{type(exc).__name__}: {exc}")
     bucket.put(f"results/{job.id}.json", json.dumps(asdict(result)).encode())

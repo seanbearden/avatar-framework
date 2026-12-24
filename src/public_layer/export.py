@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from public_layer import gitleaks
 from public_layer.leakcheck import Checker, Finding, harvest_config, harvest_env, walk
@@ -75,7 +75,10 @@ class LayerConfig(BaseModel):
 
 
 def load_config(path: Path) -> LayerConfig:
-    return LayerConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    try:
+        return LayerConfig.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except ValidationError as exc:  # it names the key; this names the file
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 @dataclass

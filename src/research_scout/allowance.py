@@ -75,17 +75,19 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import goal
 from .caps import ALLOWANCE_MAX_LOOKS_PER_RUN, ALLOWANCE_MAX_USD_PER_WEEK
+from .clock import parse_ts, utc_iso, week_span
 from .errtext import error_text
+from .failkind import failed_as
 from .interests import InterestModel
 from .judges.triage import JudgeError, TriageJudge
+from .judges.turns import MAX_CONSECUTIVE_ERRORS
 from .judges.vet import PASSED, VetJudge
 from .ledger import BudgetExceeded, money
-from .library import Library, on_trial
-from .models import Item
+from .library import Library, Waiting, on_trial
 from .scoreboard import ALL, GRACE, MATURE, NO_LANE, Slot, board, lane_name, slots, tally
 from .shares import due
 
@@ -95,7 +97,6 @@ Z = 1.645  # how far up its range a share is read: the one-sided 95% point of a 
 STALE = timedelta(days=15)  # an allowance older than this is not spent: nothing renewed it
 LOOK_USD = 0.02  # what a look is taken to cost before any vetting call is on record
 RECENT = 30  # vetting calls the cost of a look is averaged over
-MAX_CONSECUTIVE_ERRORS = 3
 OUT_OF_TIME = "out of time"
 USED_UP = "the next look does not fit under what is left of the allowance"
 NEVER = datetime.min.replace(tzinfo=UTC)
@@ -106,6 +107,8 @@ SETTLED = MATURE + timedelta(days=1)
 
 class AllowanceConfig(BaseModel):
     """`vetting.allowance` in config/models.yaml."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     # A week's allowance: floor_usd + usd_per_useful for every card of the week before that he
@@ -120,18 +123,6 @@ class AllowanceConfig(BaseModel):
     window_weeks: int = Field(default=8, ge=1, le=52)
     # The looks never take more of a run than this.
     budget_seconds: float = Field(default=180.0, gt=0.0, le=900.0)
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
-def _when(ts: object) -> datetime | None:
-    try:
-        t = datetime.fromisoformat(str(ts))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 # ---- the allowance of a week -----------------------------------------------------------------
@@ -163,7 +154,7 @@ def income(useful: int, cfg: AllowanceConfig) -> float:
 
 
 def _row(r: Any) -> Allowance | None:
-    made, nxt = _when(r["made_at"]), _when(r["next_due"])
+    made, nxt = parse_ts(r["made_at"]), parse_ts(r["next_due"])
     if made is None or nxt is None:
         return None
     return Allowance(
@@ -225,8 +216,8 @@ def make(lib: Library, cfg: AllowanceConfig, tz: tzinfo, now: datetime) -> Allow
                 cfg.floor_usd,
                 cfg.usd_per_useful,
                 min(cfg.ceiling_usd, ALLOWANCE_MAX_USD_PER_WEEK),
-                _iso(now),
-                _iso(next_due(tz, week)),
+                utc_iso(now),
+                utc_iso(next_due(tz, week)),
                 MODEL,
             ),
         )
@@ -290,7 +281,7 @@ class Lane:
     """A lane with items waiting for a look, and its record as the looks are dealt."""
 
     lane: str
-    waiting: list[Item]  # the best by triage first
+    waiting: list[Waiting]  # the best by triage first; a look reads its item whole
     scores: list[float]  # triage's score of each
     looks: int = 0  # looks of the last weeks that the vetter answered
     passed: int = 0  # of those, the items it passed
@@ -326,12 +317,6 @@ def lanes_of(lib: Library, judge: str) -> dict[str, str]:
     return out
 
 
-def _seen(lib: Library) -> set[str]:
-    """Items he has seen or may have seen: sent as a find, shown in a feed, or rated."""
-    in_feed = {r["item_id"] for r in lib.db.execute("SELECT item_id FROM feed_cards")}
-    return set(lib.delivery_state()) | in_feed | lib.rated_item_ids()
-
-
 def records(
     lib: Library, now: datetime, weeks: int, lanes: Mapping[str, str]
 ) -> dict[str, tuple[int, int, int, int]]:
@@ -344,7 +329,7 @@ def records(
     for r in lib.db.execute(
         "SELECT lane, looked_at, verdict FROM earned_looks WHERE outcome = 'judged' ORDER BY id"
     ):
-        at = _when(r["looked_at"])
+        at = parse_ts(r["looked_at"])
         if at is not None and at >= since:
             row = out.setdefault(r["lane"], [0, 0, 0, 0])
             row[0] += 1
@@ -372,13 +357,13 @@ def line_up(
     fp = interests.fingerprint()
     scores = lib.scores(triage.name, f"{triage.version}+{fp}")
     lanes = lanes_of(lib, triage.name)
-    seen = _seen(lib)
+    seen = lib.seen_item_ids()
     failed = {
         r["item_id"]
         for r in lib.db.execute("SELECT item_id FROM earned_looks WHERE outcome = 'error'")
     }
-    waiting: dict[str, list[Item]] = {}
-    for item in lib.unjudged(vet.name, f"{vet.version}+{fp}"):
+    waiting: dict[str, list[Waiting]] = {}
+    for item in lib.waiting(vet.name, f"{vet.version}+{fp}"):
         if item.id not in scores or scores[item.id] < vet.min_triage_score:
             continue
         if item.source in skip_sources or item.id in seen:
@@ -462,7 +447,8 @@ def spend(
         if clock() - started >= cfg.budget_seconds or (spare is not None and spare <= 0):
             out["stopped"] = OUT_OF_TIME
             break
-        item, score = lane.waiting[0], lane.scores[0]
+        item, score = lib.get_item(lane.waiting[0].id), lane.scores[0]
+        assert item is not None  # items are never deleted
         why = (lane.worth, lane.looks, lane.passed, lane.cards, lane.useful)
         log: dict[str, Any] = {
             "run_id": run_id,
@@ -489,7 +475,7 @@ def spend(
                 out["stopped"] = f"budget: {exc}"
             break
         except JudgeError as exc:
-            lib.add_escalation(**log, outcome="error")
+            lib.add_escalation(**log, outcome=failed_as(exc))
             out["skipped"] += 1
             streak += 1
             if streak >= MAX_CONSECUTIVE_ERRORS:
@@ -511,7 +497,7 @@ def spend(
                 "INSERT INTO earned_looks (allowance_id, looked_at, run_id, item_id, lane, worth, "
                 "lane_looks, lane_passed, lane_cards, lane_useful, triage_score, outcome, "
                 "verdict, usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (a.id, _iso(now), run_id, item.id, lane.lane)
+                (a.id, utc_iso(now), run_id, item.id, lane.lane)
                 + why
                 + (score, "judged" if j is not None else "error", verdict, cost),
             )
@@ -586,8 +572,8 @@ def found(lib: Library, now: datetime, *, allowance: int | None = None, weeks: i
         rows = [r for r in rows if r["allowance_id"] == allowance]
     else:
         since = now - timedelta(weeks=weeks)
-        rows = [r for r in rows if (_when(r["looked_at"]) or NEVER) >= since]
-    old = [r for r in rows if (_when(r["looked_at"]) or now) <= now - SETTLED]
+        rows = [r for r in rows if (parse_ts(r["looked_at"]) or NEVER) >= since]
+    old = [r for r in rows if (parse_ts(r["looked_at"]) or now) <= now - SETTLED]
     passed = {r["item_id"] for r in old if r["verdict"] in PASSED}
     cards: dict[str, Slot] = {}
     for s in slots(lib, now):
@@ -616,12 +602,6 @@ def found(lib: Library, now: datetime, *, allowance: int | None = None, weeks: i
     )
 
 
-def _span(week: str) -> str:
-    first = date.fromisoformat(week)
-    last = first + timedelta(days=6)
-    return f"{first:%a %b} {first.day} to {last:%a %b} {last.day}"
-
-
 def _n(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
@@ -641,7 +621,7 @@ def text(lib: Library, tz: tzinfo, now: datetime, cfg: AllowanceConfig | None = 
     earned = (
         f"{money(a.usd)} for extra looks by the vetter until the next one is due: "
         f"{money(a.floor_usd)} as the floor and {cents} for each of the "
-        f"{_n(a.useful, 'card')} you rated useful in the week of {_span(a.week)}."
+        f"{_n(a.useful, 'card')} you rated useful in the week of {week_span(a.week)}."
     )
     if a.uncapped > a.usd + 1e-9:
         earned += f" That came to {money(a.uncapped)}, and the ceiling is {money(a.usd)}."

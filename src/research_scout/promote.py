@@ -23,18 +23,21 @@ champion's past verdicts are reused, and only the challenger is paid to vet agai
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from .caps import effective_caps
 from .evaluate import auc, auc_null_se
 from .interests import InterestModel
-from .judges.triage import PROMPT_VERSION, JudgeError, TriageJudge, prompt_tag
+from .judges.triage import PROMPT_VERSION, TriageJudge, prompt_tag
+from .judges.turns import judge_in_turn
 from .judges.vet import PROMPT_VERSION as VET_PROMPT_VERSION
 from .judges.vet import VetJudge
-from .ledger import BudgetExceeded, Ledger, is_free, list_price
+from .ledger import Ledger, is_free, list_price
 from .library import Library
 from .modelconfig import ModelConfig, anthropic_format, make_chat_model
+from .models import Item
 
 # Fewer ratings of either kind than this and no verdict is given at all.
 MIN_PER_CLASS = 10
@@ -43,7 +46,6 @@ BOOTSTRAP = 2000
 NON_INFERIOR = -0.05
 # "Clearly lower cost": at most this fraction of the champion's cost per item.
 CHEAPER = 0.8
-MAX_CONSECUTIVE_ERRORS = 3
 
 
 def triage_version(model: str, interests: InterestModel, guidance: str | None = None) -> str:
@@ -52,6 +54,14 @@ def triage_version(model: str, interests: InterestModel, guidance: str | None = 
 
 def vet_version(model: str, interests: InterestModel) -> str:
     return f"{VET_PROMPT_VERSION}:{model}+{interests.fingerprint()}"
+
+
+def _challenged(lib: Library, ids: list[str]) -> Iterator[tuple[Item, dict[str, Any]]]:
+    """The items to judge again, their judgements marked as a challenger's test."""
+    for item_id in ids:
+        item = lib.get_item(item_id)
+        if item is not None:
+            yield item, {"challenge": True}
 
 
 def run_vet_challenger(
@@ -117,26 +127,8 @@ def run_vet_challenger(
             record_fn=record_fn,
             structured_method="json_schema" if anthropic_format(spec) else None,
         )
-        streak = 0
-        for item_id in todo:
-            item = lib.get_item(item_id)
-            if item is None:
-                continue
-            try:
-                j = judge.judge(item, interests)
-            except BudgetExceeded as exc:
-                out["stopped"] = f"budget: {exc}"
-                break
-            except JudgeError as exc:
-                out["skipped"] += 1
-                streak += 1
-                if streak >= MAX_CONSECUTIVE_ERRORS:
-                    out["stopped"] = f"{streak} failures in a row, last: {exc}"
-                    break
-                continue
-            streak = 0
-            j.payload["challenge"] = True
-            lib.add_judgement(j, run_id)
+        items = _challenged(lib, todo)
+        for _ in judge_in_turn(lib, judge, interests, run_id, items, out):
             out["judged"] += 1
     finally:
         out["usd"] = round(ledger.job_spent, 6)
@@ -190,26 +182,8 @@ def run_challenger(
             )
             have = lib.scores("triage", triage_version(m, interests))
             out["judged"][m] = 0
-            streak = 0
-            for item_id in rated:
-                item = lib.get_item(item_id)
-                if item is None or item_id in have:
-                    continue
-                try:
-                    j = judge.judge(item, interests)
-                except BudgetExceeded as exc:
-                    out["stopped"] = f"budget: {exc}"
-                    break
-                except JudgeError as exc:
-                    out["skipped"] += 1
-                    streak += 1
-                    if streak >= MAX_CONSECUTIVE_ERRORS:
-                        out["stopped"] = f"{streak} failures in a row, last: {exc}"
-                        break
-                    continue
-                streak = 0
-                j.payload["challenge"] = True
-                lib.add_judgement(j, run_id)
+            items = _challenged(lib, [i for i in rated if i not in have])
+            for _ in judge_in_turn(lib, judge, interests, run_id, items, out):
                 out["judged"][m] += 1
             if out["stopped"]:
                 break

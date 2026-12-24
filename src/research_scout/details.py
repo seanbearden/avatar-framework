@@ -167,6 +167,20 @@ def github_auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+# Badges and pictures, and the address behind a link: noise at the top of most READMEs.
+_MD_IMAGE = re.compile(r"!\[[^\[\]]{0,300}\]\([^()\s]{0,500}\)")
+_MD_LINK = re.compile(r"\[([^\[\]]{0,300})\]\([^()\s]{0,500}\)")
+README_START_CHARS = 1_500
+
+
+def readme_start(full_name: str, http: httpx.Client) -> str:
+    """The first words of a repository's README, without badges and markup: what an abstract is
+    to a paper. "" when there is none or it could not be read."""
+    text = _page_text(str(_readme(full_name, http))[: 8 * README_START_CHARS])
+    text = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", text))
+    return " ".join(text.split())[:README_START_CHARS]
+
+
 def _private(about: httpx.Response) -> bool:
     try:
         return bool(about.json().get("private"))

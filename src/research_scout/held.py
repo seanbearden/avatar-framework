@@ -46,9 +46,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from .clock import utc_iso
 from .details import UNREAD, basis, fingerprint, kind_of, overlap, sketch
+from .failkind import failed_as
 from .interests import InterestModel
 from .judges.triage import JudgeError
 from .judges.vet import VetJudge
@@ -71,6 +73,8 @@ _SAME_KIND = {"detail": "readme"}  # judgements made before papers were read say
 
 class HeldConfig(BaseModel):
     """How the held pile is worked (config/models.yaml, under `vetting.held`)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     # A held item is settled this many days after the vetter said "hold", give or take the
@@ -116,10 +120,6 @@ class Change:
 
     words: str
     size: float | None
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
 
 
 def _ints(text: str) -> tuple[int, ...]:
@@ -180,7 +180,12 @@ def _settle(lib: Library, item_id: str, state: str, reason: str, now: datetime) 
     with lib.db:
         lib.db.execute(
             "UPDATE held_items SET state = ?, reason = ?, settled_at = ? WHERE item_id = ?",
-            (state, " ".join(reason.split())[:MAX_REASON_CHARS].rstrip(". "), _iso(now), item_id),
+            (
+                state,
+                " ".join(reason.split())[:MAX_REASON_CHARS].rstrip(". "),
+                utc_iso(now),
+                item_id,
+            ),
         )
 
 
@@ -223,7 +228,7 @@ def enrol(
                 "fingerprint = excluded.fingerprint, sketch = excluded.sketch, "
                 "evidence = excluded.evidence, checked_at = NULL, checks = 0, looks = 0, "
                 "state = 'waiting', reason = '', settled_at = NULL",
-                (item_id, _iso(vet["at"]), vet["id"], mark, marks, kind),
+                (item_id, utc_iso(vet["at"]), vet["id"], mark, marks, kind),
             )
         added += 1
     return added
@@ -333,7 +338,7 @@ def _touch(lib: Library, row: Held, now: datetime, *, adopt: str | None = None) 
     with lib.db:
         lib.db.execute(
             "UPDATE held_items SET checked_at = ?, checks = checks + 1 WHERE item_id = ?",
-            (_iso(now), row.item_id),
+            (utc_iso(now), row.item_id),
         )
         if adopt is not None:
             lib.db.execute(
@@ -446,8 +451,8 @@ def work_held(
             lib.add_escalation(**log, outcome="refused_budget")
             out["stopped"] = f"budget: {exc}"
             return None
-        except JudgeError:
-            lib.add_escalation(**log, outcome="error")
+        except JudgeError as exc:
+            lib.add_escalation(**log, outcome=failed_as(exc))
             out["skipped"] += 1
             return None
         j.payload["escalated_for"] = REASON

@@ -1,0 +1,376 @@
+"""Judging a big library: free judgements go in batches, paid ones one commit each, and the
+choosing reads ids, sources and dates (`Library.waiting`) instead of every abstract.
+
+The old choosing is kept here as it was, on `Library.unjudged`, and a seeded library checks
+that the new one picks the same items in the same order."""
+
+from __future__ import annotations
+
+import random
+import subprocess
+import sys
+import textwrap
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from research_scout import pipeline
+from research_scout.allowance import NO_LANE, AllowanceConfig, Lane, lanes_of, line_up, records
+from research_scout.caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
+from research_scout.interests import InterestModel, Problem
+from research_scout.judges.keyword import KeywordJudge
+from research_scout.library import Library
+from research_scout.models import Item, Judgement
+from research_scout.pipeline import (
+    FAILURES_BEFORE_LAST,
+    PEER_SOURCE,
+    _vetting_picks,
+    peer_of,
+    run_judges,
+    select_for_triage,
+)
+from research_scout.quotas import fair_share
+
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+
+
+def interests() -> InterestModel:
+    return InterestModel(
+        problems=[
+            Problem(id="mem", statement="agent memory", keywords=["agent memory", "continual"]),
+            Problem(id="dyn", statement="dynamics", keywords=["memcomputing"], weight=0.5),
+        ]
+    )
+
+
+def item(i: str, **kw: Any) -> Item:
+    base: dict[str, Any] = {
+        "id": i,
+        "source": i.split(":")[0],
+        "title": "T",
+        "abstract": "A",
+        "url": f"https://example.org/{i}",
+        "published": NOW,
+    }
+    return Item(**(base | kw))
+
+
+@pytest.fixture
+def lib() -> Library:
+    return Library(":memory:")
+
+
+# --- the choosing as it was, on whole items ------------------------------------------------
+
+
+def _old_select_for_triage(library: Library, judge: Any, interests: Any, run_id: str):  # type: ignore[no-untyped-def]
+    version = f"{judge.version}+{interests.fingerprint()}"
+    failed = library.failed_calls(judge.name)
+
+    def last(i: Item) -> bool:
+        return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
+
+    pool = sorted(library.unjudged(judge.name, version), key=last)
+    if len(pool) <= judge.max_items:
+        return [(i, False) for i in pool]
+    peers = [i for i in pool if i.source == PEER_SOURCE]
+    peers.sort(key=lambda i: (last(i), i.published, i.id))
+    peers = fair_share(peers, peer_of, judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN)
+    taken = {i.id for i in peers}
+    pool = [i for i in pool if i.id not in taken]
+    slots = judge.max_items - len(peers)
+    prior = library.scores("keyword")
+    pool.sort(key=lambda i: (last(i), -prior.get(i.id, 0.0), i.id))
+    n_explore = round(slots * judge.explore_share)
+    head = pool[: slots - n_explore]
+    rng = random.Random(run_id)
+    tail = rng.sample(pool[len(head) :], min(n_explore, len(pool) - len(head)))
+    return [(i, False) for i in peers + head] + [(i, True) for i in tail]
+
+
+def _old_vetting_picks(library: Library, vet: Any, triage: Any, interests: Any, run_id: str):  # type: ignore[no-untyped-def]
+    fp = interests.fingerprint()
+    scores = library.scores(triage.name, f"{triage.version}+{fp}")
+    pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
+    failed = library.failed_escalations(f"{vet.version}+{fp}")
+
+    def last(i: Item) -> bool:
+        return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
+
+    ranked = [i for i in pool if scores[i.id] >= vet.min_triage_score]
+    ranked.sort(key=lambda i: (last(i), -scores[i.id], i.id))
+    used: dict[str, int] = {}
+    if vet.slot_hours > 0:
+        used = library.vetted_since(vet.name, vet.clock() - timedelta(hours=vet.slot_hours))
+    max_items = max(0, vet.max_items - used.get("threshold", 0))
+    above = ranked[:max_items]
+    taken = {i.id for i in above}
+    peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
+    peers.sort(key=lambda i: (last(i), -scores[i.id], i.published, i.id))
+    peers = fair_share(
+        peers,
+        peer_of,
+        max(0, getattr(vet, "peer_items", 0) - used.get("peer", 0)),
+        PEERS_MAX_VET_PER_PEER_PER_RUN,
+    )
+    taken |= {i.id for i in peers}
+    below = [i for i in pool if scores[i.id] < vet.min_triage_score and i.id not in taken]
+    below.sort(key=lambda i: i.id)
+    rng = random.Random(f"vet:{run_id}")
+    n_explore = max(0, vet.explore_items - used.get("exploration", 0))
+    explore = rng.sample(below, min(n_explore, len(below)))
+    picks = (
+        [(i, scores[i.id], "threshold") for i in above]
+        + [(i, scores[i.id], "peer") for i in peers]
+        + [(i, scores[i.id], "exploration") for i in explore]
+    )
+    spare = [(i, scores[i.id], "threshold") for i in ranked[max_items:] if i.id not in taken]
+    return picks, spare[:max_items]
+
+
+def _old_line_up(lib: Library, vet: Any, triage: Any, interests: Any, now: Any, cfg: Any):  # type: ignore[no-untyped-def]
+    fp = interests.fingerprint()
+    scores = lib.scores(triage.name, f"{triage.version}+{fp}")
+    lanes = lanes_of(lib, triage.name)
+    seen = lib.seen_item_ids()
+    failed = {
+        r["item_id"]
+        for r in lib.db.execute("SELECT item_id FROM earned_looks WHERE outcome = 'error'")
+    }
+    waiting: dict[str, list[Item]] = {}
+    for it in lib.unjudged(vet.name, f"{vet.version}+{fp}"):
+        if it.id not in scores or scores[it.id] < vet.min_triage_score:
+            continue
+        if it.id in seen:
+            continue
+        waiting.setdefault(lanes.get(it.id, NO_LANE), []).append(it)
+    record = records(lib, now, cfg.window_weeks, lanes)
+    out: dict[str, Lane] = {}
+    for lane, items in waiting.items():
+        items.sort(key=lambda i: (i.id in failed, -scores[i.id], i.id))
+        out[lane] = Lane(lane, items, [scores[i.id] for i in items], *record.get(lane, ()))  # type: ignore[arg-type]
+    return out
+
+
+# --- a seeded library -----------------------------------------------------------------------
+
+
+def seeded(lib: Library, seed: int) -> tuple[Any, Any]:
+    """A few hundred items with what the choosing looks at: dates that tie, peer links from
+    several senders, changed content, keyword and triage scores, failed calls and looks,
+    items already vetted or delivered. Returns (triage judge, vetter)."""
+    rng = random.Random(seed)
+    # Stand-ins with what the choosing reads of the judges.
+    t = SimpleNamespace(name="triage", version="t1", max_items=30, explore_share=0.2)
+    v = SimpleNamespace(name="vet", version="v1", min_triage_score=0.4, slot_hours=0,
+                        max_items=8, peer_items=6, explore_items=2)  # fmt: skip
+    run = lib.start_run("scout", {})
+    fp = interests().fingerprint()
+    for n in range(300):
+        source = rng.choice(["arxiv", "github", PEER_SOURCE, PEER_SOURCE])
+        extra = {"peer": rng.choice(["a", "b", "c", "d"])} if source == PEER_SOURCE else {}
+        if source == PEER_SOURCE and rng.random() < 0.2:
+            extra = {}  # sent from an inbound address: the sender is the url
+        it = item(
+            f"{source}:{n}",
+            title=f"Agent memory {n}",
+            abstract=f"continual {rng.random()}",
+            source=source,
+            published=NOW - timedelta(hours=rng.randrange(0, 24)),  # many ties
+            extra=extra,
+        )
+        lib.add_sighting(it, run)
+        if rng.random() < 0.5:
+            lib.add_judgements(
+                [Judgement(judge="keyword", judge_version="1", item_id=it.id, score=rng.random())],
+                run,
+            )
+        if rng.random() < 0.7:
+            lib.add_judgement(
+                Judgement(
+                    judge="triage",
+                    judge_version=f"{t.version}+{fp}",
+                    item_id=it.id,
+                    score=round(rng.random(), 1),  # ties in score too
+                    problem_id=rng.choice(["mem", "dyn", None]),
+                    payload={"hook": "", "relevance": 0.6, "merit": 0.5},
+                ),
+                run,
+            )
+        if rng.random() < 0.1:
+            lib.add_judgement(
+                Judgement(judge="vet", judge_version=f"{v.version}+{fp}", item_id=it.id, score=0.5),
+                run,
+            )
+        for _ in range(rng.choice([0, 0, 0, 1, 2])):
+            lib.record_cost(
+                run_id=run,
+                model="m",
+                input_tokens=1,
+                output_tokens=1,
+                usd=0.001,
+                purpose="triage",
+                item_id=it.id,
+            )
+        for _ in range(rng.choice([0, 0, 0, 1, 2])):
+            lib.add_escalation(
+                run_id=run,
+                item_id=it.id,
+                from_judge="triage",
+                from_version="x",
+                from_score=0.5,
+                to_judge="vet",
+                to_version=f"{v.version}+{fp}",
+                reason="threshold",
+                outcome="error",
+            )
+        if rng.random() < 0.05:
+            lib.add_delivery_event(it.id, "email", "sent", ts=NOW)
+        if rng.random() < 0.1:  # changed since it was judged: waiting again
+            lib.add_sighting(it.model_copy(update={"abstract": "changed"}), run)
+    return t, v
+
+
+def ids(picks: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return [(p[0].id, *p[1:]) for p in picks]
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_waiting_is_unjudged_without_the_text(lib: Library, seed: int) -> None:
+    t, v = seeded(lib, seed)
+    fp = interests().fingerprint()
+    for judge, version in [("triage", f"{t.version}+{fp}"), ("vet", f"{v.version}+{fp}")]:
+        for since in [None, NOW - timedelta(hours=10)]:
+            old = list(lib.unjudged(judge, version, since=since))
+            new = list(lib.waiting(judge, version, since=since))
+            assert [(i.id, i.source, i.published) for i in old] == [tuple(w) for w in new]
+            assert lib.get_items(w.id for w in new) == old
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_the_choosing_picks_what_it_picked_before(lib: Library, seed: int) -> None:
+    t, v = seeded(lib, seed)
+    for run_id in ["run-1", "run-2", "run-3"]:
+        new_t = select_for_triage(lib, t, interests(), run_id)
+        assert new_t == _old_select_for_triage(lib, t, interests(), run_id)  # whole items, too
+        assert len(new_t) == t.max_items and any(p[1] for p in new_t)
+        new_v = _vetting_picks(lib, v, t, interests(), run_id)
+        assert new_v == _old_vetting_picks(lib, v, t, interests(), run_id)
+        assert {why for _, _, why in new_v[0]} == {"threshold", "peer", "exploration"}
+    t.max_items = 10_000  # everything fits: the short way
+    assert select_for_triage(lib, t, interests(), "r") == _old_select_for_triage(
+        lib, t, interests(), "r"
+    )
+    cfg = AllowanceConfig(enabled=True)
+    new = line_up(lib, v, t, interests(), NOW, cfg)
+    old = _old_line_up(lib, v, t, interests(), NOW, cfg)
+    assert list(new) == list(old) and len(new) == 3
+    for lane in new:
+        a, b = new[lane], old[lane]
+        assert [w.id for w in a.waiting] == [i.id for i in b.waiting]
+        assert (a.scores, a.looks, a.passed, a.cards, a.useful) == (
+            b.scores,
+            b.looks,
+            b.passed,
+            b.cards,
+            b.useful,
+        )
+
+
+# --- batches --------------------------------------------------------------------------------
+
+
+def commits(lib: Library) -> list[int]:
+    seen = [0]
+    lib.db.set_trace_callback(lambda sql: seen.__setitem__(0, seen[0] + (sql == "COMMIT")))
+    return seen
+
+
+class PaidJudge:
+    """Stands in for a judge that pays for each answer."""
+
+    name, version = "paid", "1"
+
+    def judge(self, it: Item, interests: Any) -> Judgement:
+        version = f"{self.version}+{interests.fingerprint()}"
+        return Judgement(
+            judge=self.name, judge_version=version, item_id=it.id, score=0.5, cost_usd=0.01
+        )
+
+
+def fill(lib: Library, n: int) -> None:
+    run = lib.start_run("scout", {})
+    for k in range(n):
+        lib.add_sighting(item(f"arxiv:{k}", title="Agent memory", published=NOW), run)
+
+
+def test_free_judgements_commit_a_batch_at_a_time_and_paid_ones_one_each(
+    lib: Library,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pipeline, "JUDGE_BATCH", 100)
+    fill(lib, 250)
+    run = lib.start_run("rescore", {})
+    seen = commits(lib)
+    assert run_judges(lib, [KeywordJudge()], interests(), run) == 250
+    assert seen[0] == 3
+    seen[0] = 0
+    assert run_judges(lib, [PaidJudge()], interests(), run) == 250  # type: ignore[list-item]
+    assert seen[0] == 250
+    assert run_judges(lib, [KeywordJudge(), PaidJudge()], interests(), run) == 0  # type: ignore[list-item]
+
+
+def test_a_paid_judgement_is_never_put_in_a_batch(lib: Library) -> None:
+    fill(lib, 2)
+    run = lib.start_run("rescore", {})
+    paid = Judgement(judge="x", judge_version="1", item_id="arxiv:0", score=1, cost_usd=0.01)
+    free = Judgement(judge="x", judge_version="1", item_id="arxiv:1", score=1)
+    with pytest.raises(ValueError, match="one at a time"):
+        lib.add_judgements([free, paid], run)
+    with pytest.raises(KeyError):
+        lib.add_judgements([free, free.model_copy(update={"item_id": "arxiv:9"})], run)
+    with pytest.raises(KeyError):
+        lib.add_judgement(free.model_copy(update={"item_id": "arxiv:9"}), run)
+    assert lib.db.execute("SELECT COUNT(*) FROM judgements").fetchone()[0] == 0
+
+
+KILLED = """
+import os, sys
+from research_scout import pipeline
+from research_scout.interests import InterestModel, Problem
+from research_scout.interests import InterestModel, Problem
+from research_scout.judges.keyword import KeywordJudge
+from research_scout.library import Library
+
+class Killed(KeywordJudge):
+    n = 0
+    def judge(self, item, interests):
+        Killed.n += 1
+        if Killed.n == int(sys.argv[2]):
+            os._exit(9)  # killed: no rollback, no close
+        return super().judge(item, interests)
+
+pipeline.JUDGE_BATCH = 100
+model = InterestModel(problems=[Problem(id="mem", statement="m", keywords=["agent memory"])])
+lib = Library(sys.argv[1])
+pipeline.run_judges(lib, [Killed()], model, lib.start_run("rescore", {}))
+"""
+
+
+def test_a_run_killed_in_a_batch_loses_that_batch_and_judges_nothing_twice(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "lib.sqlite"
+    fill(Library(path), 250)
+    script = textwrap.dedent(KILLED)
+    done = subprocess.run([sys.executable, "-c", script, str(path), "250"], check=False)
+    assert done.returncode == 9
+    lib2 = Library(path)
+    rows = "SELECT COUNT(*), COUNT(DISTINCT item_id) FROM judgements WHERE judge = 'keyword'"
+    assert tuple(lib2.db.execute(rows).fetchone()) == (200, 200)  # the third batch is lost
+    model = InterestModel(problems=[Problem(id="mem", statement="m", keywords=["agent memory"])])
+    assert run_judges(lib2, [KeywordJudge()], model, lib2.start_run("rescore", {})) == 50
+    assert tuple(lib2.db.execute(rows).fetchone()) == (250, 250)

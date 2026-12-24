@@ -37,15 +37,14 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .caps import CHARTS_MAX_PUSHES_PER_DAY, CHARTS_MAX_SYMBOLS
+from .clock import ET
 from .library import Library
-from .settings import load_yaml
+from .settings import load_yaml, validated
 
-ET = ZoneInfo("America/New_York")
 CURSOR_DAY = "charts:day"  # ET date of the last full pass
 CURSOR_BAR = "charts:bar"  # latest bar date already searched for signals
 CURSOR_PUSHED = "charts:pushed"  # JSON list of ET dates a push went out on
@@ -58,6 +57,8 @@ Fetch = Callable[[str, date], list[dict[str, Any]]]
 
 
 class ChartsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     symbols: list[str] = Field(default_factory=list)
     horizon_days: int = Field(20, ge=5, le=60)
@@ -85,7 +86,7 @@ class ChartsConfig(BaseModel):
 
 
 def load_charts_config(path: Path) -> ChartsConfig:
-    return ChartsConfig.model_validate(load_yaml(path))
+    return validated(ChartsConfig, load_yaml(path), path)
 
 
 # ---- data ------------------------------------------------------------------------------------

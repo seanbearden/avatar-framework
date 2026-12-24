@@ -26,13 +26,15 @@ from langgraph.graph import END, START, StateGraph
 from . import allowance
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
 from .details import MISSING, kind_of
+from .failkind import failed_as
 from .held import work_held
 from .interests import InterestModel
 from .judges import Judge
 from .judges.triage import JudgeError, TriageJudge
+from .judges.turns import MAX_CONSECUTIVE_ERRORS, judge_in_turn
 from .judges.vet import VetJudge
 from .ledger import BudgetExceeded
-from .library import Library
+from .library import Library, Waiting
 from .models import Item
 from .quotas import fair_share
 from .sources import Source
@@ -96,6 +98,8 @@ def build_graph(
         notes: dict[str, str] = {}  # read, but imperfectly: reported, and the run is still ok
         for src in sources:
             try:
+                if hasattr(src, "known"):  # it leaves out what the library already has
+                    src.known = library.known_repos()
                 items = src.fetch(since_for(library, src.name, now, lookback), interests)
             except Exception as exc:  # noqa: BLE001 - isolate any source failure
                 errors[src.name] = f"{type(exc).__name__}: {exc}"
@@ -205,6 +209,10 @@ def build_graph(
     return g.compile()
 
 
+# A judge that costs nothing (`costs_nothing`) writes this many judgements in one commit.
+JUDGE_BATCH = 500
+
+
 def run_judges(library: Library, judges: list[Judge], interests: InterestModel, run_id: str) -> int:
     """Judge every library item whose current content this judge version has not seen.
 
@@ -215,16 +223,27 @@ def run_judges(library: Library, judges: list[Judge], interests: InterestModel, 
     n = 0
     for j in judges:
         version = f"{j.version}+{interests.fingerprint()}"
-        for item in list(library.unjudged(j.name, version)):
-            library.add_judgement(j.judge(item, interests), run_id)
-            n += 1
+        # The ids first, then the items a batch at a time: the library's abstracts are never
+        # all held at once, and nothing is read from a query that the writes below change.
+        ids = [w.id for w in library.waiting(j.name, version)]
+        for start in range(0, len(ids), JUDGE_BATCH):
+            items = library.get_items(ids[start : start + JUDGE_BATCH])
+            if getattr(j, "costs_nothing", False):
+                # Free: one commit for the batch. A run killed before it judges these again.
+                n += library.add_judgements([j.judge(i, interests) for i in items], run_id)
+                continue
+            for item in items:
+                library.add_judgement(j.judge(item, interests), run_id)  # paid: saved at once
+                n += 1
     return n
 
 
-MAX_CONSECUTIVE_ERRORS = 3
 # An item that failed this often goes behind the others. Failures in a row end the step, so a few
 # items that always fail, at the top of the ranking, would keep everything else out every night.
 FAILURES_BEFORE_LAST = 2
+
+# The share of a run's triage places kept for popular repositories, when there are that many.
+POPULAR_TRIAGE_SHARE = 0.2
 
 
 def select_for_triage(
@@ -232,35 +251,59 @@ def select_for_triage(
 ) -> list[tuple[Item, bool]]:
     """Pick which unjudged items the paid judge sees this run: (item, picked_at_random).
 
-    Most slots go to the best keyword scores (spend where the free signal points). A fixed
-    share goes to items drawn uniformly from the rest, because a judge that only ever sees the
-    keyword judge's favourites can never show what the keyword judge misses.
+    Links from other agents and popular repositories have places of their own, up to a limit
+    each. Most of the other slots go to the best keyword scores (spend where the free signal
+    points). A fixed share goes to items drawn uniformly from the rest, because a judge that
+    only ever sees the keyword judge's favourites can never show what the keyword judge misses.
     """
     version = f"{judge.version}+{interests.fingerprint()}"
     failed = library.failed_calls(judge.name)
 
-    def last(i: Item) -> bool:
+    def last(i: Waiting) -> bool:
         return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
 
-    pool = sorted(library.unjudged(judge.name, version), key=last)
+    # Chosen by id, source and date (Library.waiting); only what is picked is read whole.
+    pool = sorted(library.waiting(judge.name, version), key=last)
     if len(pool) <= judge.max_items:
-        return [(i, False) for i in pool]
+        return [(i, False) for i in library.get_items(i.id for i in pool)]
     # Links other agents sent go first: they are few, and on keywords they lose to a day's
     # papers almost every time, so they would sit unchecked. Vetting takes them from here.
     # Round robin across senders, a few each, so one sender's flood cannot take every slot.
     peers = [i for i in pool if i.source == PEER_SOURCE]
     peers.sort(key=lambda i: (last(i), i.published, i.id))
-    peers = fair_share(peers, peer_of, judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN)
+    peers = fair_share(
+        peers, _sender(library, peers), judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN
+    )
     taken = {i.id for i in peers}
+    # Popular repositories (sources/github.py) have places of their own: their one-line
+    # descriptions lose to a paper's abstract on keywords, and many are not in English, so on
+    # keyword rank alone they would be fetched and never read.
+    found_popular = library.popular_ids()
+    popular = [i for i in pool if i.id in found_popular and i.id not in taken]
+    popular = popular[: round(judge.max_items * POPULAR_TRIAGE_SHARE)]
+    first = peers + popular
+    taken |= {i.id for i in popular}
     pool = [i for i in pool if i.id not in taken]
-    slots = judge.max_items - len(peers)
+    slots = judge.max_items - len(first)
     prior = library.scores("keyword")
     pool.sort(key=lambda i: (last(i), -prior.get(i.id, 0.0), i.id))
     n_explore = round(slots * judge.explore_share)
     head = pool[: slots - n_explore]
     rng = random.Random(run_id)  # reproducible from the run record
     tail = rng.sample(pool[len(head) :], min(n_explore, len(pool) - len(head)))
-    return [(i, False) for i in peers + head] + [(i, True) for i in tail]
+    whole = _whole(library, first + head + tail)
+    return [(whole[i.id], False) for i in first + head] + [(whole[i.id], True) for i in tail]
+
+
+def _whole(library: Library, chosen: list[Waiting]) -> dict[str, Item]:
+    """The chosen items, read whole, by id."""
+    return {i.id: i for i in library.get_items(w.id for w in chosen)}
+
+
+def _sender(library: Library, peers: list[Waiting]) -> Callable[[Waiting], str]:
+    """`peer_of` for links that are waiting: their sender is in the item itself."""
+    whole = _whole(library, peers)
+    return lambda w: peer_of(whole[w.id])
 
 
 def run_triage(
@@ -268,23 +311,9 @@ def run_triage(
 ) -> dict[str, Any]:
     """Run the paid judge until it is done, out of budget, or failing repeatedly."""
     out: dict[str, Any] = {"judged": 0, "skipped": 0, "usd": 0.0, "stopped": None}
-    streak = 0
-    for item, explored in select_for_triage(library, judge, interests, run_id):
-        try:
-            j = judge.judge(item, interests)
-        except BudgetExceeded as exc:
-            out["stopped"] = f"budget: {exc}"
-            break
-        except JudgeError as exc:
-            out["skipped"] += 1
-            streak += 1
-            if streak >= MAX_CONSECUTIVE_ERRORS:
-                out["stopped"] = f"{streak} failures in a row, last: {exc}"
-                break
-            continue
-        streak = 0
-        j.payload["explore"] = explored
-        library.add_judgement(j, run_id)
+    chosen = select_for_triage(library, judge, interests, run_id)
+    items = ((item, {"explore": explored}) for item, explored in chosen)
+    for _ in judge_in_turn(library, judge, interests, run_id, items, out):
         out["judged"] += 1
     out["usd"] = round(judge.ledger.job_spent, 6)
     return out
@@ -299,10 +328,10 @@ def _vetting_picks(
     """(what is escalated this run, the items next in rank). See select_for_vetting."""
     fp = interests.fingerprint()
     scores = library.scores(triage.name, f"{triage.version}+{fp}")
-    pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
+    pool = [i for i in library.waiting(vet.name, f"{vet.version}+{fp}") if i.id in scores]
     failed = library.failed_escalations(f"{vet.version}+{fp}")
 
-    def last(i: Item) -> bool:
+    def last(i: Waiting) -> bool:
         return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
 
     ranked = [i for i in pool if scores[i.id] >= vet.min_triage_score]
@@ -317,10 +346,11 @@ def _vetting_picks(
     above = ranked[:max_items]
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
-    peers.sort(key=lambda i: (last(i), i.published, i.id))
+    # Few are vetted (config/models.yaml), so the ones closest to his problems go first.
+    peers.sort(key=lambda i: (last(i), -scores[i.id], i.published, i.id))
     peers = fair_share(
         peers,
-        peer_of,
+        _sender(library, peers),
         max(0, getattr(vet, "peer_items", 0) - used.get("peer", 0)),
         PEERS_MAX_VET_PER_PEER_PER_RUN,
     )
@@ -330,13 +360,14 @@ def _vetting_picks(
     rng = random.Random(f"vet:{run_id}")
     n_explore = max(0, vet.explore_items - used.get("exploration", 0))
     explore = rng.sample(below, min(n_explore, len(below)))
+    spare = [i for i in ranked[max_items:] if i.id not in taken][:max_items]
+    whole = _whole(library, above + peers + explore + spare)
     picks = (
-        [(i, scores[i.id], "threshold") for i in above]
-        + [(i, scores[i.id], "peer") for i in peers]
-        + [(i, scores[i.id], "exploration") for i in explore]
+        [(whole[i.id], scores[i.id], "threshold") for i in above]
+        + [(whole[i.id], scores[i.id], "peer") for i in peers]
+        + [(whole[i.id], scores[i.id], "exploration") for i in explore]
     )
-    spare = [(i, scores[i.id], "threshold") for i in ranked[max_items:] if i.id not in taken]
-    return picks, spare[:max_items]
+    return picks, [(whole[i.id], scores[i.id], "threshold") for i in spare]
 
 
 def select_for_vetting(
@@ -347,7 +378,7 @@ def select_for_vetting(
     Reason "threshold": the best triage scores at or above the bar, best first, up to
     `vet.max_items`. The bar is kept low on purpose (config/models.yaml): it is a floor under
     which triage saw nothing but shared words, and the slots are what choose, by rank. Reason
-    "peer": links other agents sent, whatever their triage score, oldest first, up to
+    "peer": links other agents sent, whatever their triage score, best first, up to
     `vet.peer_items`; the avatar tells those agents which of their links held up, and the owner sees
     the same in the digest, so every one of them gets a real check. Reason
     "exploration": a few items drawn at random from below the bar. Without those we would only
@@ -422,7 +453,7 @@ def run_vetting(
             out["stopped"] = f"budget: {exc}"
             break
         except JudgeError as exc:
-            library.add_escalation(**log, outcome="error")
+            library.add_escalation(**log, outcome=failed_as(exc))
             out["skipped"] += 1
             streak += 1
             if streak >= MAX_CONSECUTIVE_ERRORS:

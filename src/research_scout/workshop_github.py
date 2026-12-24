@@ -17,6 +17,7 @@ its own fork, pull requests, and comments (`comment`), each capped by the caller
 from __future__ import annotations
 
 import base64
+import re
 import time
 from typing import Any
 
@@ -43,21 +44,24 @@ class CallRefused(RuntimeError):
 # tokens cannot; see above), so the narrowing is done here, in code, on every call: reads, and
 # exactly these writes. Anything else is refused before the token leaves the process, whatever
 # a steered model or a bug asks for.
-_OWN_GIT = (
-    r"/repos/{me}/[\w.-]+/(?:git/(?:blobs|trees|commits|refs(?:/heads/[\w./-]+)?)|merge-upstream)"
-)
+_OWN_GIT = r"/repos/{me}/[\w.-]+/(?:git/(?:blobs|trees|commits|refs(?:/heads/[\w./-]*[\w.-])?)|merge-upstream)"
 _WRITES = (
     ("POST", r"/repos/[\w.-]+/[\w.-]+/forks"),
     ("POST", _OWN_GIT),
-    ("PATCH", r"/repos/{me}/[\w.-]+/git/refs/heads/[\w./-]+"),
+    ("PATCH", r"/repos/{me}/[\w.-]+/git/refs/heads/[\w./-]*[\w.-]"),
     ("POST", r"/repos/[\w.-]+/[\w.-]+/pulls"),
     ("POST", r"/repos/[\w.-]+/[\w.-]+/issues/\d+/comments"),
 )
 
 
+_MERGE = re.compile(
+    r"/pulls/[^/]+/merge/?$"  # the merge endpoint of a pull request
+    r"|^/repos/[^/]+/[^/]+/merges/?$"  # and of a branch
+)
+
+
 def refused(method: str, url: str, login: str) -> str | None:
     """Why the workshop may not make this call, or None."""
-    import re
     from urllib.parse import urlparse
 
     u = urlparse(url)
@@ -68,9 +72,11 @@ def refused(method: str, url: str, login: str) -> str | None:
     method = method.upper()
     if method in ("GET", "HEAD"):
         return None
-    me = re.escape(login)
+    if u.fragment:
+        return "a '#' cuts the address short: the call would act on something else"
+    me = f"(?i:{re.escape(login)})"  # the account's letter case is free, the route's is not
     for m, pattern in _WRITES:
-        if m == method and re.fullmatch(pattern.replace("{me}", me), u.path, flags=re.I):
+        if m == method and re.fullmatch(pattern.replace("{me}", me), u.path, flags=re.A):
             return None
     return f"{method} {u.path} is not a call the workshop makes"
 
@@ -90,7 +96,7 @@ class GitHub:
         self._sleep = sleep
         self._http = client or httpx.Client(timeout=30.0)
         self._headers = {
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {token.strip()}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": USER_AGENT,
@@ -100,7 +106,7 @@ class GitHub:
 
     def _req(self, method: str, path: str, **kw: Any) -> httpx.Response:
         url = path if path.startswith("http") else API + path
-        if "/merge" in url and not url.endswith("/merge-upstream"):
+        if _MERGE.search(httpx.URL(url).path) and method.upper() not in ("GET", "HEAD"):
             raise AssertionError("the workshop never merges")  # belt and braces; see the test
         why = refused(method, url, self.login)
         if why:
@@ -211,9 +217,6 @@ class GitHub:
         )
         return str(data["html_url"])
 
-    def open_pulls_by_me(self) -> list[dict[str, Any]]:
-        return self.search_issues(f"is:pr is:open author:{self.login}", per_page=50)
-
     # ---- writing (own fork, and one pull request) -----------------------------------------
 
     def fork(self, full_name: str, *, wait_s: float = 60.0) -> str:
@@ -222,9 +225,12 @@ class GitHub:
         mine = f"{self.login}/{name}"
         r = self._req("GET", f"/repos/{mine}")
         if r.status_code == 200 and (r.json().get("parent") or {}).get("full_name") == full_name:
-            return mine
-        data = self._json("POST", f"/repos/{full_name}/forks", json={"default_branch_only": True})
-        mine = data["full_name"]
+            pass  # ours already, perhaps from a run that stopped before the fork was ready
+        else:
+            data = self._json(
+                "POST", f"/repos/{full_name}/forks", json={"default_branch_only": True}
+            )
+            mine = data["full_name"]
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             if self._req("GET", f"/repos/{mine}/commits").status_code == 200:
@@ -245,7 +251,8 @@ class GitHub:
         """One commit on a branch of the fork, built through the Git data API (no clone). New
         branch by default; with `update`, a commit on top of the branch (base_sha = its head)."""
         for path in files:
-            if path.startswith(".github/") or path.startswith("/") or ".." in path.split("/"):
+            parts = path.split("/")
+            if {"", ".", ".."} & set(parts) or parts[0] == ".github":
                 raise ValueError(f"the workshop does not write {path}")
         base = self._json("GET", f"/repos/{fork}/git/commits/{base_sha}")
         entries = []

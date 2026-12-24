@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from .allowance import line as allowance_line
+from .clock import parse_ts, utc_iso
 from .errtext import plain
 from .goal import line as goal_line
 from .library import Library, on_trial
@@ -63,18 +64,6 @@ _NOTHING_TO_SEND = frozenset(
         "",
     }
 )
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
-
-
-def _when(ts: object) -> datetime | None:
-    try:
-        t = datetime.fromisoformat(str(ts))
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 # ---- the counts --------------------------------------------------------------------------------
@@ -108,7 +97,7 @@ def _judged(lib: Library, judge: str, since: str, until: str) -> set[str]:
 
 
 def counts(lib: Library, since: datetime, until: datetime) -> Counts:
-    a, b = _iso(since), _iso(until)
+    a, b = utc_iso(since), utc_iso(until)
     q = lib.db.execute
     read = q(
         "SELECT COUNT(*) FROM items WHERE first_seen >= ? AND first_seen < ?", (a, b)
@@ -162,7 +151,7 @@ def _said(value: object) -> str:
 def report_of(result: dict[str, Any], now: datetime) -> dict[str, Any]:
     """One run of the delivery job, as it goes into its account: counts and reasons only.
     `result` is what the run returned (job.run_delivery_job), or {"error": ...} when it died."""
-    out: dict[str, Any] = {"ts": _iso(now)}
+    out: dict[str, Any] = {"ts": utc_iso(now)}
     if result.get("enabled") is False:
         return out | {"enabled": False}
     if result.get("error"):
@@ -189,7 +178,7 @@ def _runs(account: str) -> list[tuple[datetime, dict[str, Any]]]:
         return []
     out = []
     for r in runs if isinstance(runs, list) else []:
-        at = _when(r.get("ts")) if isinstance(r, dict) else None
+        at = parse_ts(r.get("ts")) if isinstance(r, dict) else None
         if at is not None:
             out.append((at, r))
     return sorted(out, key=lambda pair: pair[0])
@@ -221,7 +210,7 @@ def watch(lib: Library, now: datetime) -> None:
     """Note when silence was first looked for, once. Until a day has passed since then, a
     day with nothing sent is not called a problem."""
     if lib.get_cursor(WATCH_CURSOR) is None:
-        lib.set_cursor(WATCH_CURSOR, _iso(now))
+        lib.set_cursor(WATCH_CURSOR, utc_iso(now))
 
 
 def _n(value: object) -> int:
@@ -309,7 +298,7 @@ def alone_line(lib: Library, now: datetime) -> str | None:
     week = [
         r
         for r in lib.db.execute("SELECT * FROM trust_decisions WHERE outcome = 'alone'")
-        if (_when(r["decided_at"]) or now) > now - WEEK
+        if (parse_ts(r["decided_at"]) or now) > now - WEEK
     ]
     unlocked = sorted(k for k, r in rows.items() if r["unlocked"] and r["eligible"])
     earned = sorted(k for k, r in rows.items() if r["unlocked"] and not r["eligible"])
@@ -340,7 +329,7 @@ class Silence:
 
 def _latest(lib: Library, sql: str) -> datetime | None:
     row = lib.db.execute(sql).fetchone()
-    return _when(row[0]) if row and row[0] else None
+    return parse_ts(row[0]) if row and row[0] else None
 
 
 def _ago(now: datetime, then: datetime | None) -> str:
@@ -396,7 +385,7 @@ def delivery_on(
 def _notebook_silent(lib: Library, now: datetime, last: datetime | None) -> bool:
     """Is the notebook on and not stopped, with no post for three days? From 2026-12-19 to 12-22
     it ran every hour, reported success and posted nothing, and nothing said so."""
-    since = _when(lib.get_cursor(NOTEBOOK_CURSOR) or "")
+    since = parse_ts(lib.get_cursor(NOTEBOOK_CURSOR) or "")
     if since is None:
         return False
     row = lib.db.execute(
@@ -446,7 +435,7 @@ def silence(lib: Library, now: datetime, *, expected: bool | None = None) -> Sil
     else:
         out.lines.append("- The delivery job has never reported a run.")
 
-    since = _when(lib.get_cursor(WATCH_CURSOR) or "")
+    since = parse_ts(lib.get_cursor(WATCH_CURSOR) or "")
     watched = (now - since) if since is not None else timedelta(0)
     on = delivery_on(expected, account, recent)
     if on is None:

@@ -24,11 +24,11 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .models import Item, Judgement
 
@@ -87,12 +87,23 @@ MIGRATIONS: list[tuple[str, str]] = load_migrations()
 FEEDBACK_KINDS = frozenset({"useful", "not_useful", "knew_it", "wrong"})
 # "no_evidence": the item's README or paper could not be fetched, so it was not vetted this
 # run and waits for the next (pipeline.run_vetting).
-ESCALATION_OUTCOMES = frozenset({"judged", "refused_budget", "error", "no_evidence"})
+# "no_answer": the model's service was down or out of credit, which says nothing about the item.
+ESCALATION_OUTCOMES = frozenset({"judged", "refused_budget", "error", "no_answer", "no_evidence"})
 DELIVERY_EVENTS = frozenset({"claimed", "sent", "failed", "unknown"})
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+class Waiting(NamedTuple):
+    """An item no judgement of a judge version has seen, as the choosing sees it: what it is
+    ranked, filtered and drawn by, without its title, abstract or authors. `get_items` loads
+    the ones chosen."""
+
+    id: str
+    source: str
+    published: datetime
 
 
 class Library:
@@ -137,13 +148,15 @@ class Library:
         for name, sql in MIGRATIONS:
             if name in applied:
                 continue
-            # executescript commits whatever is open and runs outside a transaction, so the
-            # record is written right after it. A crash between the two would re-run the
-            # script on the next open; migrations only create tables, and that fails loudly
-            # instead of doing damage.
-            self.db.executescript(sql)
-            with self.db:
-                self.db.execute("INSERT INTO schema_migrations VALUES (?, ?)", (name, _now()))
+            # The script and its record are one transaction: a process killed in the middle, or
+            # SQL that fails, leaves the library as it was, and the next open starts it over.
+            # A migration therefore holds no BEGIN, COMMIT or VACUUM of its own.
+            record = f"INSERT INTO schema_migrations VALUES ('{name}', '{_now()}');"
+            try:
+                self.db.executescript(f"BEGIN IMMEDIATE;\n{sql}\n;{record}\nCOMMIT;")
+            except BaseException:
+                self.db.rollback()
+                raise
         return self.schema_version()
 
     def close(self) -> None:
@@ -226,6 +239,23 @@ class Library:
         row = self.db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         return self._item(row) if row else None
 
+    def known_repos(self) -> dict[str, tuple[int | None, str]]:
+        """Every repository the library has: its stars when it was last read, and the `again`
+        mark of a repository that came back (sources/github.py), "" for the others."""
+        rows = self.db.execute(
+            "SELECT id, json_extract(extra, '$.stars') AS stars, "
+            "json_extract(extra, '$.again') AS again FROM items WHERE source='github'"
+        )
+        return {r["id"]: (r["stars"], r["again"] or "") for r in rows}
+
+    def popular_ids(self) -> frozenset[str]:
+        """The repositories the popular scan brought (sources/github.py)."""
+        rows = self.db.execute(
+            "SELECT id FROM items WHERE source='github' "
+            "AND json_extract(extra, '$.found_by')='popular'"
+        )
+        return frozenset(r["id"] for r in rows)
+
     def items(self, *, since: datetime | None = None, source: str | None = None) -> Iterator[Item]:
         sql, args = "SELECT * FROM items WHERE 1=1", []
         if since is not None:
@@ -237,45 +267,96 @@ class Library:
         for row in self.db.execute(sql + " ORDER BY published DESC", args):
             yield self._item(row)
 
+    def get_items(self, ids: Iterable[str]) -> list[Item]:
+        """These items, in this order; an id the library does not have is left out."""
+        wanted = list(ids)
+        found: dict[str, Item] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for row in self.db.execute(f"SELECT * FROM items WHERE id IN ({marks})", chunk):
+                found[row["id"]] = self._item(row)
+        return [found[i] for i in wanted if i in found]
+
+    @staticmethod
+    def _unjudged_sql(columns: str, since: datetime | None) -> tuple[str, list[Any]]:
+        sql = (
+            f"SELECT {columns} FROM items i WHERE NOT EXISTS (SELECT 1 FROM judgements j "
+            "WHERE j.item_id=i.id AND j.judge=? AND j.judge_version=? "
+            "AND j.content_hash=i.content_hash)"
+        )
+        args: list[Any] = []
+        if since is not None:
+            sql += " AND i.published >= ?"
+            args.append(since.astimezone(UTC).isoformat())
+        return sql + " ORDER BY i.published DESC", args
+
     def unjudged(
         self, judge: str, version: str, *, since: datetime | None = None
     ) -> Iterator[Item]:
         """Items whose current content has no judgement from this judge version."""
-        sql = (
-            "SELECT i.* FROM items i WHERE NOT EXISTS (SELECT 1 FROM judgements j "
-            "WHERE j.item_id=i.id AND j.judge=? AND j.judge_version=? "
-            "AND j.content_hash=i.content_hash)"
-        )
-        args: list[Any] = [judge, version]
-        if since is not None:
-            sql += " AND i.published >= ?"
-            args.append(since.astimezone(UTC).isoformat())
-        for row in self.db.execute(sql + " ORDER BY i.published DESC", args):
+        sql, args = self._unjudged_sql("i.*", since)
+        for row in self.db.execute(sql, [judge, version, *args]):
             yield self._item(row)
+
+    def waiting(
+        self, judge: str, version: str, *, since: datetime | None = None
+    ) -> Iterator[Waiting]:
+        """The same items as `unjudged`, in the same order, without their text: what a caller
+        that chooses among the whole library holds of each, instead of every abstract."""
+        sql, args = self._unjudged_sql("i.id, i.source, i.published", since)
+        for row in self.db.execute(sql, [judge, version, *args]):
+            yield Waiting(row[0], row[1], datetime.fromisoformat(row[2]))
 
     # ---- judgements ----------------------------------------------------------------------
 
     def add_judgement(self, j: Judgement, run_id: str) -> None:
-        row = self.db.execute("SELECT content_hash FROM items WHERE id=?", (j.item_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"unknown item {j.item_id}")
+        """Store one judgement and commit it at once. Every judgement that was paid for, in
+        money or in a model's calls, comes through here: a crash right after must neither lose
+        it nor have it paid for again. Free judgements may go in batches (`add_judgements`)."""
+        content_hash = self._content_hash(j.item_id)
         with self.db:
-            self.db.execute(
-                "INSERT INTO judgements (item_id, judge, judge_version, run_id, created_at, "
-                "content_hash, score, problem_id, payload, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    j.item_id,
-                    j.judge,
-                    j.judge_version,
-                    run_id,
-                    _now(),
-                    row["content_hash"],
-                    j.score,
-                    j.problem_id,
-                    json.dumps(j.payload, sort_keys=True, default=str),
-                    j.cost_usd,
-                ),
-            )
+            self._insert_judgement(j, run_id, content_hash)
+
+    def add_judgements(self, judgements: Iterable[Judgement], run_id: str) -> int:
+        """Store judgements that cost nothing to make again, the keyword judge's, in one
+        transaction: one commit for the batch instead of one for each row. A run killed before
+        the commit loses this batch and nothing else, and its items are still unjudged, so
+        the next run judges them, once. A judgement that cost money is refused: those go
+        through `add_judgement`, which commits each at once."""
+        rows = list(judgements)
+        paid = [j.item_id for j in rows if j.cost_usd > 0]
+        if paid:
+            raise ValueError(f"paid judgements are saved one at a time: {paid[:3]}")
+        hashes = [self._content_hash(j.item_id) for j in rows]
+        with self.db:
+            for j, content_hash in zip(rows, hashes, strict=True):
+                self._insert_judgement(j, run_id, content_hash)
+        return len(rows)
+
+    def _content_hash(self, item_id: str) -> str:
+        row = self.db.execute("SELECT content_hash FROM items WHERE id=?", (item_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"unknown item {item_id}")
+        return str(row["content_hash"])
+
+    def _insert_judgement(self, j: Judgement, run_id: str, content_hash: str) -> None:
+        self.db.execute(
+            "INSERT INTO judgements (item_id, judge, judge_version, run_id, created_at, "
+            "content_hash, score, problem_id, payload, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                j.item_id,
+                j.judge,
+                j.judge_version,
+                run_id,
+                _now(),
+                content_hash,
+                j.score,
+                j.problem_id,
+                json.dumps(j.payload, sort_keys=True, default=str),
+                j.cost_usd,
+            ),
+        )
 
     def scores(self, judge: str, version: str | None = None) -> dict[str, float]:
         """Latest score per item for a judge (latest version unless one is named)."""
@@ -557,6 +638,11 @@ class Library:
 
     def rated_item_ids(self) -> set[str]:
         return {r[0] for r in self.db.execute("SELECT DISTINCT item_id FROM feedback")}
+
+    def seen_item_ids(self) -> set[str]:
+        """Items he has seen or may have seen: sent as a find, shown in a feed, or rated."""
+        in_feed = {r["item_id"] for r in self.db.execute("SELECT item_id FROM feed_cards")}
+        return set(self.delivery_state()) | in_feed | self.rated_item_ids()
 
     # ---- feedback ------------------------------------------------------------------------
 

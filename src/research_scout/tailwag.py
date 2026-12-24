@@ -73,7 +73,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from .library import Library
@@ -86,6 +86,8 @@ MIN_SCORED = 30  # below this many rated forecasts the verdict is "too few to ju
 class ForecastConfig(BaseModel):
     """The forecast of his rating that each card carries (the `forecast` block of
     config/delivery.yaml)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     # m above: ratings of one label before its own record weighs as much as the base rate.

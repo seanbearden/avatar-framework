@@ -17,14 +17,18 @@ leaving a lane off.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
+from collections.abc import Callable, Collection
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, TypeVar
 
 import yaml
+from pydantic import BaseModel, ValidationError
 
 ENV = "AVATAR_OVERRIDES"
+M = TypeVar("M", bound=BaseModel)
 
 # libyaml's safe loader reads the same files about ten times faster; a PyYAML built without
 # libyaml has only the plain one.
@@ -58,6 +62,7 @@ ALLOWED: dict[str, frozenset[str]] = {
             "peers.moltbook.enabled",
             "peers.moltbook.bond.enabled",
             "peers.moltbook.talk.enabled",
+            "peers.moltbook.join.enabled",
         }
     ),
     "audience": frozenset({"enabled", "talk.enabled"}),
@@ -88,7 +93,9 @@ ALLOWED: dict[str, frozenset[str]] = {
     "guardian": frozenset({"enabled"}),
     "dev": frozenset({"enabled"}),
     "ideas": frozenset({"enabled"}),
+    "linkedin": frozenset({"enabled"}),
     "review": frozenset({"enabled"}),
+    "follow": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),
 }
 
@@ -162,6 +169,96 @@ def load_yaml(path: Path) -> dict[str, Any]:
         raise ValueError(f"{path} must hold a mapping")
     over = current().get(path.stem)
     return merge(data, over) if over else data
+
+
+class UnknownSetting(ValueError):
+    """Keys in a config file that no setting reads. Ignored, a misspelling (`enabeld: false`)
+    would leave the default in force without a word, so it is refused like a bad value."""
+
+    def __init__(self, path: Path | str, keys: list[str]) -> None:
+        self.path = Path(path)
+        self.keys = keys
+        try:
+            over = {p for p, _ in _leaves(current().get(self.path.stem) or {})}
+        except OverrideError:
+            over = set()
+        named = [
+            f"{k} (from {ENV})" if any(p == k or p.startswith(k + ".") for p in over) else k
+            for k in keys
+        ]
+        super().__init__(
+            f"{self.path}: unknown setting {', '.join(named)}; nothing reads it (misspelled?)"
+        )
+
+
+# file name -> its sections, for the files that several loaders each read one part of
+SECTIONS: dict[str, frozenset[str]] = {
+    "memory": frozenset({"replicas", "buried", "notebook"}),
+    "skills": frozenset({"run", "build", "automerge"}),
+    "peers": frozenset({"peers"}),
+    "home": frozenset({"home"}),
+    "workshop": frozenset({"workshop"}),
+}
+
+
+def _dotted(loc: tuple[int | str, ...]) -> str:
+    out = ""
+    for part in loc:
+        out += f"[{part}]" if isinstance(part, int) else (f".{part}" if out else str(part))
+    return out
+
+
+def _drop(data: Any, loc: tuple[int | str, ...]) -> None:
+    for part in loc[:-1]:
+        try:
+            data = data[part]
+        except (KeyError, IndexError, TypeError):
+            return
+    if isinstance(data, dict):
+        data.pop(loc[-1], None)
+
+
+def validated(
+    model: type[M],
+    data: Any,
+    path: Path | str,
+    *,
+    section: str | None = None,
+    sections: Collection[str] = (),
+    on_unknown: Callable[[UnknownSetting], None] | None = None,
+) -> M:
+    """`data`, read from the config file at `path`, validated by `model`; a key that no
+    setting reads raises UnknownSetting, which names the file and the key. With `section`,
+    `model` reads only that part of the file and every top-level key must be in `sections`.
+
+    With `on_unknown` (the safety lanes, whose job must not die of a stray key), the unknown
+    keys are handed to it and left out, and the rest of the file is used."""
+    data = copy.deepcopy(data)
+    unknown: list[tuple[int | str, ...]] = []
+    if section is not None:
+        top = data if isinstance(data, dict) else {}
+        unknown = [(k,) for k in top if k not in {section, *sections}]
+        for loc in unknown:
+            top.pop(loc[0])
+        data = top.get(section) or {}
+    try:
+        result = model.model_validate(data)
+    except ValidationError as exc:
+        extra = [tuple(e["loc"]) for e in exc.errors() if e["type"] == "extra_forbidden"]
+        if not extra:
+            raise
+        for loc in extra:
+            _drop(data, loc)
+        unknown += [(section, *loc) if section else loc for loc in extra]
+        if on_unknown is None:
+            raise UnknownSetting(path, [_dotted(loc) for loc in unknown]) from exc
+        result = model.model_validate(data)
+    if unknown:
+        err = UnknownSetting(path, [_dotted(loc) for loc in unknown])
+        if on_unknown is None:
+            raise err
+        on_unknown(err)
+    return result
 
 
 def switched_on() -> list[str]:

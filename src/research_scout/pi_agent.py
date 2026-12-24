@@ -449,6 +449,25 @@ def post(url: str, body: dict[str, Any]) -> None:
         pass
 
 
+def _install(files: dict[str, bytes]) -> None:
+    """All of these files in place, or none. A checksum only says the bytes arrived: code that
+    this device's Python cannot compile would leave it dead, with no way to update itself. Every
+    file is on the disk before the first one is replaced, so a disk that fills changes nothing."""
+    for name, data in files.items():
+        if name.endswith(".py"):
+            compile(data, name, "exec")  # a SyntaxError or ValueError refuses the update
+    new = {name: HOME / f".{name}.new" for name in files}
+    try:
+        for name, data in files.items():
+            new[name].write_bytes(data)
+        for name, tmp in new.items():
+            tmp.replace(HOME / name)
+    except OSError:
+        for tmp in new.values():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def update(cfg: dict[str, Any]) -> bool:
     """True when new files were written (the caller exits so systemd restarts it)."""
     # Everything comes from the device's own signed path: its config holds its keys.
@@ -464,10 +483,13 @@ def update(cfg: dict[str, Any]) -> bool:
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError(f"{name}: checksum does not match the manifest")
         fetched[name] = data
-    for name, data in fetched.items():
-        tmp = HOME / f".{name}.new"
-        tmp.write_bytes(data)
-        tmp.replace(HOME / name)
+    # config.json holds the version this agent goes by. Without the new one it would start again
+    # as the old version, fetch the same files and restart, over and over.
+    if str(json.loads(fetched.get("config.json", b"{}")).get("version")) != str(
+        manifest.get("version")
+    ):
+        raise ValueError("the update does not bring its own version number")
+    _install(fetched)
     return True
 
 

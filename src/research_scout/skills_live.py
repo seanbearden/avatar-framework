@@ -32,9 +32,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .settings import load_yaml
+from .settings import SECTIONS, load_yaml, validated
 from .skills.base import SKILLS
 from .skills_guard import (
     DOC_DIR,
@@ -49,18 +49,21 @@ from .skills_guard import (
 
 AVATAR_LOGIN = "avatar-account"
 BRANCH_PREFIX = "avatar-skill/"
-AUTOMERGE_ACTOR = "github-actions[bot]"
 MAX_AUTOMERGE_PER_WEEK = 2  # a reviewed commit raises it
 
 
 class AutomergeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     library_only: bool = True
     max_per_week: int = Field(default=1, ge=0, le=MAX_AUTOMERGE_PER_WEEK)
 
 
 def load_automerge_config(path: Path) -> AutomergeConfig:
-    return AutomergeConfig.model_validate(load_yaml(path).get("automerge") or {})
+    return validated(
+        AutomergeConfig, load_yaml(path), path, section="automerge", sections=SECTIONS["skills"]
+    )
 
 
 # ---- live from main ----------------------------------------------------------------------------

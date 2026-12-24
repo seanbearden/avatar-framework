@@ -7,7 +7,7 @@ The analysis plan (`measures`) is frozen here before day 0 and published in the 
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .caps import (
     BOND_MAX_INVITES_PER_WEEK,
@@ -18,6 +18,8 @@ from .caps import (
 
 
 class BondConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     # The sealed writer (bond_writer.py): reads the partner's words, drafts the avatar's reply.
     # No tools, no private context; code gates every draft and decides when and where it goes.

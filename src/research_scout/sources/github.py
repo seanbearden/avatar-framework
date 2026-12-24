@@ -1,8 +1,11 @@
-"""GitHub source: public repositories matching the interest model's queries, found two ways.
+"""GitHub source: public repositories matching the interest model's queries, found three ways.
 
     new      created since the last run, with at least `github_min_stars` stars
     rising   created in the last `github_rising_days` days, pushed since the last run, with at
              least `github_rising_min_stars` stars
+    popular  no search words at all: any young repository with very many stars, and any
+             repository of any age under one of the listed GitHub topics that clears that
+             topic's bar (`github_popular`)
 
 The first search alone brought almost nothing worth reading: a repository a day or two old is
 usually a name, a one-line description and no README, and the best of a day's crop had one to
@@ -10,6 +13,20 @@ three stars. A tool worth trying is more often a few weeks old, has a README and
 picked up by some people, and it only shows up in a search that looks further back than the
 last run. A rising repository is reported once (the library knows it afterwards), unless its
 description changes.
+
+Both of those need one of a few phrases in the name, description or topics, so most of what is
+popular on GitHub never came past. The popular scan reads by subject instead, as the arXiv
+source does by category. The lists run to hundreds of names a day, nearly all the same as the
+day before, so it leaves out what the library already has (`known`, set by pipeline.py) and
+takes at most `per_run` of the rest. The lists take turns, so a field with ten repositories is
+not behind one with six hundred, and each list gives its most stars per day of age first: what
+is taking off now comes before what has been famous for years. A description is one line where a
+paper has an abstract, so the start of each one's README comes along in `extra["readme"]` for
+the first reader (judges/triage.py).
+
+A known repository comes back when it takes off: at `again_factor` times the stars it had when it
+was last read. It is marked in `extra["again"]`, which makes it count as changed, so triage and
+the vetter read it afresh. The next return is measured from the stars it came back with.
 
 Uses the public repository search API (10 searches a minute without credentials, 30 with the
 avatar's token, which is sent when AVATAR_GITHUB_TOKEN is set: Cloud Run shares its outgoing
@@ -20,15 +37,26 @@ weak popularity signal; they are not evidence of merit, and a judge should treat
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 
 import httpx
 
-from ..interests import InterestModel
+from ..details import readme_start
+from ..interests import GithubPopular, InterestModel
 from ..models import Item
 from .base import register
 
 API_URL = "https://api.github.com/search/repositories"
+PAGE = 100  # the most one search page holds
+MAX_PAGES = 10  # GitHub lists the first 1,000 results of a search and no more
+# At least this long from one call of the popular scan to the next: under GitHub's 30 searches a
+# minute with a token and 10 without one.
+PAUSE_S = 2.2
+PAUSE_NO_TOKEN_S = 6.5
+MIN_AGE_DAYS = 7.0  # a repository a few hours old would otherwise beat everything on pace
 
 
 def auth_headers() -> dict[str, str]:
@@ -67,20 +95,34 @@ def parse_repos(payload: dict[str, object], found_by: str = "new") -> list[Item]
     return items
 
 
+def pace(item: Item, now: datetime) -> float:
+    """Stars per day of a repository's life."""
+    age = (now - item.published).total_seconds() / 86400
+    return float(item.extra.get("stars") or 0) / max(age, MIN_AGE_DAYS)
+
+
 @register
 class GithubSource:
     name = "github"
-    version = "1"
+    version = "2"
 
-    def __init__(self, client: httpx.Client | None = None, per_query: int = 30) -> None:
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        per_query: int = 30,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self._client = client
         self.per_query = per_query
-        # A failed "rising" search is reported here and the new repositories are still
+        self._sleep = sleep
+        # What the library already has, by id: stars when last read, and the `again` mark.
+        self.known: dict[str, tuple[int | None, str]] = {}
+        # A failed "rising" or "popular" search is reported here and what was found is still
         # returned (pipeline.py lists these as errors of the run).
         self.warnings: dict[str, str] = {}
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
-        if not interests.github_queries:
+        if not interests.github_queries and interests.github_popular is None:
             return []
         since = since.astimezone(UTC)
         day = since.date().isoformat()
@@ -131,7 +173,74 @@ class GithubSource:
                         if int(item.extra.get("stars") or 0) < min_stars:
                             continue
                         found.setdefault(item.id, item)
+            if interests.github_popular is not None:
+                for item in self._popular(http, since, interests.github_popular, found):
+                    if start := readme_start(item.title, http):
+                        item.extra["readme"] = start
+                    found[item.id] = item
         finally:
             if own:
                 http.close()
+        for item in found.values():
+            # Whichever search finds it next, a repository that came back keeps its mark, or
+            # it would count as changed once more and be paid for once more.
+            if mark := self.known.get(item.id, (None, ""))[1]:
+                item.extra.setdefault("again", mark)
         return list(found.values())
+
+    def _took_off(self, item: Item, popular: GithubPopular) -> bool:
+        """Whether a repository the library has gained enough stars to be read again."""
+        before = self.known[item.id][0]
+        if not popular.again_factor or before is None:
+            return False
+        stars = int(item.extra.get("stars") or 0)
+        return stars >= before * popular.again_factor and stars - before >= popular.min_stars
+
+    def _popular(
+        self, http: httpx.Client, since: datetime, popular: GithubPopular, found: dict[str, Item]
+    ) -> list[Item]:
+        """Popular repositories the library does not have, and the ones it has that took off."""
+        day = since.date().isoformat()
+        born = (since - timedelta(days=popular.days)).date().isoformat()
+        searches = [(f"created:>={born}", popular.min_stars)]
+        searches += [(f"topic:{topic}", stars) for topic, stars in popular.topics.items()]
+        pause = PAUSE_S if auth_headers() else PAUSE_NO_TOKEN_S
+        lists: list[dict[str, Item]] = [{} for _ in searches]
+        back: dict[str, Item] = {}
+        wait = pause
+        try:
+            for (what, min_stars), fresh in zip(searches, lists, strict=True):
+                for page in range(1, MAX_PAGES + 1):
+                    self._sleep(wait)
+                    asked = time.monotonic()
+                    resp = http.get(
+                        API_URL,
+                        params={
+                            "q": f"{what} pushed:>={day} stars:>={min_stars}",
+                            "sort": "stars",
+                            "order": "desc",
+                            "per_page": PAGE,
+                            "page": page,
+                        },
+                    )
+                    resp.raise_for_status()
+                    wait = max(0.0, pause - (time.monotonic() - asked))
+                    payload = resp.json()
+                    for item in parse_repos(payload, "popular"):
+                        if item.id in self.known:
+                            if self._took_off(item, popular):
+                                item.extra["again"] = f"{item.extra['stars']} stars, {day}"
+                                back.setdefault(item.id, item)
+                            continue
+                        if item.id in found:
+                            continue
+                        if int(item.extra.get("stars") or 0) >= min_stars:
+                            fresh.setdefault(item.id, item)
+                    if len(payload.get("items") or []) < PAGE:
+                        break
+        except httpx.HTTPError as exc:
+            # What was read before the failure is still good; the rest comes tomorrow.
+            self.warnings["popular"] = f"{type(exc).__name__}: {exc}"[:200]
+        ranked = [sorted(x.values(), key=lambda i: (-pace(i, since), i.id)) for x in [back, *lists]]
+        turns = (i for turn in zip_longest(*ranked) for i in turn if i is not None)
+        return list({i.id: i for i in turns}.values())[: popular.per_run]

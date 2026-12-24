@@ -105,12 +105,15 @@ def build_prompt(item: Item, interests: InterestModel) -> str:
     problems = "\n".join(f"- {p.id}: {' '.join(p.statement.split())}" for p in interests.problems)
     # The item cannot close its own fence or hide words in invisible characters (fence.py).
     # Unchanged text gives the same prompt, so earlier scores stay comparable.
+    text = item.abstract[:6000]
+    if start := str(item.extra.get("readme") or ""):  # popular repositories (sources/github.py)
+        text += f"\n\nStart of the README: {start[:1500]}"
     return (
         f"the owner's problems:\n{problems}\n\n"
         f'<item source="{item.source}">\n'
         f"<title>{fence.clean(item.title)}</title>\n"
-        f"<text>{fence.clean(item.abstract[:6000])}</text>\n"
-        f"</item>" + fence_note(item.title + "\n" + item.abstract[:6000])
+        f"<text>{fence.clean(text)}</text>\n"
+        f"</item>" + fence_note(item.title + "\n" + text)
     )
 
 

@@ -34,15 +34,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .settings import load_yaml
+from .blobs import Blobs, read_json
+from .clock import ET
+from .settings import load_yaml, validated
 
-ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")  # the owner's clock for the evening battery check
 
 AUTH_URL = "https://auth.tesla.com/oauth2/v3/authorize"
@@ -71,6 +72,8 @@ ALLOWED_PATHS = (_LIST, _ONE, _CACHED)
 
 
 class CarConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     low_battery_percent: int = Field(20, ge=5, le=80)
     evening_hour: int = Field(18, ge=0, le=23)  # Pacific: battery alerts only from this hour
@@ -78,14 +81,7 @@ class CarConfig(BaseModel):
 
 
 def load_car_config(path: Path) -> CarConfig:
-    return CarConfig.model_validate(load_yaml(path))
-
-
-class Blobs(Protocol):
-    def put(self, name: str, data: bytes, *, if_absent: bool = False) -> bool: ...
-    def get(self, name: str) -> bytes | None: ...
-    def delete(self, name: str) -> None: ...
-    def list(self, prefix: str) -> list[str]: ...
+    return validated(CarConfig, load_yaml(path), path)
 
 
 # (method, url, headers, form or None) -> (status, parsed JSON body or {})
@@ -107,16 +103,6 @@ def httpx_http(
 
 class CarError(RuntimeError):
     """Something the owner can act on, worded for him. Never carries a token."""
-
-
-def _json(blobs: Blobs, name: str) -> Any:
-    raw = blobs.get(name)
-    if raw is None:
-        return None
-    try:
-        return json.loads(raw)
-    except ValueError:
-        return None
 
 
 # ---- linking ----------------------------------------------------------------------------------
@@ -177,7 +163,7 @@ def _save_tokens(blobs: Blobs, body: dict[str, Any], now: datetime) -> dict[str,
         "linked": now.isoformat(),
         "scope": str(body.get("scope", SCOPES)),
     }
-    old = _json(blobs, TOKEN_OBJECT)
+    old = read_json(blobs, TOKEN_OBJECT)
     if isinstance(old, dict) and old.get("linked") and body.get("keep_linked", True):
         record["linked"] = old["linked"]
     blobs.put(TOKEN_OBJECT, json.dumps(record).encode())
@@ -199,7 +185,7 @@ def finish_link(
     if not re.fullmatch(r"[0-9a-f]{32}", state) or not code or len(code) > 2048:
         return 400, "That link is not one I made. Send /car in Telegram for a fresh one."
     name = f"{PENDING_PREFIX}{state}.json"
-    pending = _json(blobs, name)
+    pending = read_json(blobs, name)
     if not isinstance(pending, dict):
         return 400, "That sign-in link was used or has expired. Send /car for a fresh one."
     blobs.delete(name)  # single use, whatever happens next
@@ -229,7 +215,7 @@ def finish_link(
 
 def access_token(blobs: Blobs, client_id: str, http: Http, now: datetime) -> str:
     """A live access token, refreshing (and saving the new refresh token) when it is near expiry."""
-    tok = _json(blobs, TOKEN_OBJECT)
+    tok = read_json(blobs, TOKEN_OBJECT)
     if not isinstance(tok, dict) or not tok.get("refresh_token"):
         raise CarError("Your car isn't linked yet. Send /car in Telegram to link it.")
     try:
@@ -380,7 +366,7 @@ def describe(s: dict[str, Any], now: datetime) -> str:
 
 def look(reader: FleetReader, blobs: Blobs, now: datetime) -> dict[str, Any]:
     """One look: the vehicle list only when no VIN is known yet, then cached data."""
-    known = _json(blobs, STATE_OBJECT)
+    known = read_json(blobs, STATE_OBJECT)
     vin = known.get("vin") if isinstance(known, dict) else None
     vehicle: dict[str, Any] = (known or {}).get("vehicle") or {} if isinstance(known, dict) else {}
     if not vin:
@@ -402,7 +388,7 @@ def look(reader: FleetReader, blobs: Blobs, now: datetime) -> dict[str, Any]:
 
 def brief_line(blobs: Blobs, cfg: CarConfig, now: datetime) -> str:
     """The car's line for the chat and phone briefs, or "" when there is no look."""
-    known = _json(blobs, STATE_OBJECT)
+    known = read_json(blobs, STATE_OBJECT)
     s = known.get("summary") if isinstance(known, dict) else None
     if not isinstance(s, dict):
         return ""
@@ -455,14 +441,14 @@ def run_car(
     now = now or datetime.now(UTC)
     if not cfg.enabled or not client_id:
         return {"enabled": False}
-    if _json(blobs, TOKEN_OBJECT) is None:
+    if read_json(blobs, TOKEN_OBJECT) is None:
         return {"linked": False}
     reader = FleetReader(blobs, client_id, http, now)
     try:
         s = look(reader, blobs, now)
     except CarError as exc:
         return {"error": str(exc)[:200]}
-    messages, sent = alerts(s, _json(blobs, ALERTS_OBJECT) or {}, cfg, now)
+    messages, sent = alerts(s, read_json(blobs, ALERTS_OBJECT) or {}, cfg, now)
     told = 0
     for text in messages:
         try:
@@ -474,7 +460,7 @@ def run_car(
                 continue
             told += 1
         except Exception:  # noqa: BLE001 - an alert that failed goes again next hour
-            sent = _json(blobs, ALERTS_OBJECT) or {}
+            sent = read_json(blobs, ALERTS_OBJECT) or {}
             break
     else:
         blobs.put(ALERTS_OBJECT, json.dumps(sent).encode())
@@ -496,7 +482,7 @@ def car_reply(
         return (
             "Your car isn't set up yet: the Tesla developer app's keys aren't saved (docs/car.md)."
         )
-    if _json(blobs, TOKEN_OBJECT) is None:
+    if read_json(blobs, TOKEN_OBJECT) is None:
         link = start_link(blobs, client_id, base_url, now)
         return (
             "Tap to link your Tesla (read-only: charge and status, no location, no commands). "

@@ -19,9 +19,11 @@ Needs python3-serial, python3-pil, avrdude and a font, which install.sh adds.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -41,6 +43,10 @@ FETCH_SECONDS = 60
 NOTICE_SECONDS = 1.2
 WAKE_SECONDS = 300  # a tap on the black screen lights it this long
 BOOT_SECONDS = 15  # after its power is back, the Uno shows up on USB well within this
+CHECK_SECONDS = 60  # an Uno not heard from for this long is asked whether it is there
+POWER_OFF_SECONDS = 5  # long enough for the Uno to start from nothing
+RETRY_SECONDS = 20
+POWER_AGAIN_SECONDS = 600  # an Uno that stays silent gets its power switched this rarely
 
 WIDTH, HEIGHT = 320, 240
 BAR, BUTTONS_TOP = 26, 192
@@ -74,6 +80,10 @@ class Gone(Exception):
     """The Uno did not answer: unplugged, or busy with another sketch."""
 
 
+class Silent(Gone):
+    """It is on USB, but nothing comes back from it."""
+
+
 # ---- the Uno -------------------------------------------------------------------------------------
 
 
@@ -100,6 +110,7 @@ class Panel:
         self._port = port
         self._buffer = b""
         self.presses: list[tuple[int, int]] = []
+        self._heard = time.monotonic()
 
     def close(self) -> None:
         self._port.close()
@@ -110,6 +121,7 @@ class Panel:
         while True:
             while b"\n" in self._buffer:
                 raw, self._buffer = self._buffer.split(b"\n", 1)
+                self._heard = time.monotonic()
                 line = raw.decode("ascii", "replace").strip()
                 m = re.fullmatch(r"T (\d{1,4}) (\d{1,4})", line)
                 if m is None:
@@ -136,6 +148,20 @@ class Panel:
                 line = self._line(0.2)
         return ""
 
+    def check(self) -> None:
+        """No press and a dead link look the same from here, so an Uno that has been quiet for a
+        while is asked to say something. Silent when it does not."""
+        if time.monotonic() - self._heard < CHECK_SECONDS:
+            return
+        for _ in range(3):
+            self._port.write(b"H")
+            line = self._line(0.7)
+            while line is not None:
+                if line.startswith("avatar-touch "):
+                    return
+                line = self._line(0.2)
+        raise Silent("the screen went silent")
+
     def _send(self, message: bytes) -> None:
         for _ in range(3):
             self._port.write(message)
@@ -144,7 +170,7 @@ class Panel:
                 return
             if answer is None:
                 break
-        raise Gone("the screen stopped answering")
+        raise Silent("the screen stopped answering")
 
     def fill(self, x: int, y: int, w: int, h: int, colour: Colour) -> None:
         self._send(b"F" + _words(x, y, w, h, rgb565(colour)))
@@ -188,15 +214,20 @@ def flash(port: str) -> None:
     )  # fmt: skip
 
 
-def open_panel() -> Panel:
-    """The Uno, running the avatar's program: flashed first if it has another one."""
+def open_panel(met: bool = False) -> Panel:
+    """The Uno, running the avatar's program: flashed first if it has another one. One that was
+    `met` has the program, so when it says nothing the link is at fault: Silent, no flashing."""
     import serial  # type: ignore[import-untyped]
 
     port = find_uno()
     panel = Panel(serial.Serial(port, 115200, timeout=0.1, write_timeout=10))
     for tried in range(FLASH_TRIES + 1):
-        if panel.hello() == FIRMWARE:
+        version = panel.hello()
+        if version == FIRMWARE:
             return panel
+        if met and not version:
+            panel.close()
+            raise Silent("the screen does not answer")
         if tried == FLASH_TRIES:
             break
         panel.close()
@@ -259,6 +290,21 @@ class UsbPower:
                 port.write_text("0")
             except OSError as exc:  # the others still get theirs
                 print(f"touch: {port} stays as it is, {exc}", file=sys.stderr)
+
+
+def switch_off_and_on(power: UsbPower) -> bool:
+    """What pulling the Uno's cable does, for a USB link that is stuck. False when it can't."""
+    if not power.can_cut():
+        return False
+    try:
+        power.off()
+        time.sleep(POWER_OFF_SECONDS)
+    except OSError as exc:
+        print(f"touch: its power can't be switched, {exc}", file=sys.stderr)
+        return False
+    finally:
+        power.on()
+    return True
 
 
 def off_while_away(power: UsbPower, chair: Any) -> None:
@@ -550,7 +596,10 @@ def _request(url: str, body: dict[str, str] | None = None) -> bytes:
         headers={"Content-Type": "application/json", "User-Agent": "avatar-pi-agent"},
     )
     with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310 - https from config
-        data: bytes = resp.read()
+        try:
+            data: bytes = resp.read()
+        except http.client.HTTPException as exc:  # not an OSError, as every caller expects
+            raise OSError(f"the reply was cut off ({type(exc).__name__})") from exc
     return data
 
 
@@ -585,6 +634,17 @@ def rate(url: str, ticket: str, kind: str) -> bool:
     return True
 
 
+def internet_answers() -> bool:
+    """Whether anything outside the house does, by address, as the network watcher asks it."""
+    for ip in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.create_connection((ip, 443), timeout=4):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 class Feed:
     """What there is to show, refreshed in the background so that a slow network never delays a
     tap. A find rated here stays away, even when a list fetched just before still has it."""
@@ -596,16 +656,23 @@ class Feed:
         self._board: list[dict[str, Any]] = []
         self._rated: set[str] = set()
         self._online: bool | None = None
+        self._since: float | None = None  # when the internet, and not just the avatar, went away
 
     def refresh(self) -> None:
         try:
             got = fetch(self._url)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             print(f"touch: nothing fetched, {type(exc).__name__}", file=sys.stderr)
+            out = not internet_answers()
             with self._lock:
                 self._online = False
+                if not out:
+                    self._since = None
+                elif self._since is None:
+                    self._since = time.monotonic()
             return
         with self._lock:
+            self._since = None
             self._cards, self._board, self._online = got["cards"], got["board"], True
 
     def keep_fresh(self, stop: threading.Event) -> None:
@@ -616,6 +683,15 @@ class Feed:
     def rated(self, ticket: str) -> None:
         with self._lock:
             self._rated.add(ticket)
+
+    def away(self) -> str:
+        """What the top bar says while nothing is fetched."""
+        with self._lock:
+            since = self._since
+        if since is None:
+            return "Avatar: no answer, trying again"
+        minutes = int((time.monotonic() - since) / 60)
+        return f"Internet is out, {minutes} min" if minutes else "Internet is out"
 
     def now(self) -> tuple[list[dict[str, str]], list[dict[str, Any]], bool | None]:
         with self._lock:
@@ -694,7 +770,7 @@ class Pages:
         if online is None:
             return "wait", [("all", "", lambda: show_message(p, "Avatar", "One moment..."))]
         if not self._open:
-            left = "Avatar" if online else "Avatar: no network, trying again"
+            left = "Avatar" if online else self._feed.away()
             right = time.strftime("%a, %b ") + str(time.localtime().tm_mday)
             parts: list[Part] = [("bar", (left, right), lambda: show_bar(p, left, right))]
             tiles = self._tiles()
@@ -865,6 +941,7 @@ def session(
     awake = 0.0  # until when a tap keeps it lit with nobody in the chair
     try:
         while not stop.is_set():
+            panel.check()
             away = chair is not None and not chair.lit()
             if away and time.monotonic() >= awake:
                 if power is not None and power.can_cut():
@@ -897,12 +974,14 @@ def session(
 def run(cfg: dict[str, Any], chair: Any = None) -> None:
     """Never returns: a loose cable or a crash here must not stop the sensors."""
     failures = 0
+    met = False  # the Uno on USB now has answered as the avatar's screen
+    switched = -float(POWER_AGAIN_SECONDS)
     power = UsbPower()
     while True:
         try:
             power.on()  # it may have been left off by a run that was cut short
-            panel = open_panel()
-            failures = 0
+            panel = open_panel(met)
+            failures, met = 0, True
             try:
                 away = session(panel, str(cfg["url"]), chair=chair, power=power)
             finally:
@@ -912,6 +991,13 @@ def run(cfg: dict[str, Any], chair: Any = None) -> None:
                 continue
         except Exception as exc:  # noqa: BLE001
             print(f"touch: {type(exc).__name__}: {exc}", file=sys.stderr)
+            stuck = met and isinstance(exc, (Silent, OSError))  # pyserial's errors are OSErrors
+            if stuck and time.monotonic() - switched >= POWER_AGAIN_SECONDS:
+                switched = time.monotonic()
+                if switch_off_and_on(power):
+                    print("touch: switched the screen's power off and on", file=sys.stderr)
+            if isinstance(exc, Gone) and not isinstance(exc, Silent):
+                met = False  # unplugged: what comes back may be another Uno
             # An Uno that will not take the program is tried hourly: flash memory wears.
-            failures += not isinstance(exc, Gone)
-        time.sleep(3600 if failures >= 2 else 20)
+            failures += not (stuck or isinstance(exc, Gone))
+        time.sleep(3600 if failures >= 2 else RETRY_SECONDS)

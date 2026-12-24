@@ -22,7 +22,7 @@ from public_layer.leakcheck import Finding
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="public-layer")
     p.add_argument("--root", type=Path, default=ROOT)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -35,7 +35,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     u.add_argument("tree", type=Path)
     u.add_argument("--report", type=Path, required=True)
     u.add_argument("--dry-run", action="store_true")
-    a = p.parse_args(argv)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    a = build_parser().parse_args(argv)
 
     cfg = export.load_config(a.root / export.CONFIG)
     if a.cmd == "export":

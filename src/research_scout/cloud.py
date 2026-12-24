@@ -52,6 +52,7 @@ TURNS: dict[str, tuple[float, float]] = {
     "interview": (300.0, 60.0),
     "workshop": (3600.0, 300.0),
     "skills": (3600.0, 300.0),
+    "follow": (900.0, 120.0),
 }
 
 

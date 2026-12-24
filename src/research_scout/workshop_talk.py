@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import fence
+from .clock import utc_iso
 from .library import Library
 from .workshop_policy import AUTONOMY, BAN
 
@@ -43,10 +44,6 @@ DECLINE = re.compile(
     r"not accepting|stop|spam|unsubscribe)\b",
     re.IGNORECASE,
 )
-
-
-def _iso(t: datetime) -> str:
-    return t.astimezone(UTC).isoformat()
 
 
 def _when(s: str) -> datetime:
@@ -72,14 +69,14 @@ def exclude_forever(lib: Library, repo: str, now: datetime, why: str) -> None:
         """INSERT INTO workshop_repos (repo, checked_at, allowed, verdict, cooldown_until)
            VALUES (?,?,0,?,?) ON CONFLICT(repo) DO UPDATE SET allowed = 0,
            cooldown_until = excluded.cooldown_until, verdict = excluded.verdict""",
-        (repo, _iso(now), f'{{"reasons": ["{why}"]}}', _iso(FOREVER)),
+        (repo, utc_iso(now), f'{{"reasons": ["{why}"]}}', utc_iso(FOREVER)),
     )
     lib.db.commit()
 
 
 def comments_today(lib: Library, now: datetime) -> int:
     row = lib.db.execute(
-        "SELECT COUNT(*) FROM workshop_comments WHERE ts >= ?", (_iso(now - timedelta(days=1)),)
+        "SELECT COUNT(*) FROM workshop_comments WHERE ts >= ?", (utc_iso(now - timedelta(days=1)),)
     ).fetchone()
     return int(row[0])
 
@@ -89,7 +86,7 @@ def record_comment(
 ) -> None:
     lib.db.execute(
         "INSERT INTO workshop_comments (url, ts, repo, number, kind) VALUES (?,?,?,?,?)",
-        (url, _iso(now), repo, number, kind),
+        (url, utc_iso(now), repo, number, kind),
     )
     lib.db.commit()
 
@@ -188,7 +185,7 @@ def record_ask(lib: Library, repo: str, number: int, url: str, now: datetime) ->
     lib.db.execute(
         "INSERT INTO workshop_asks (repo, issue_number, comment_url, asked_at, state) "
         "VALUES (?,?,?,?, 'asked')",
-        (repo, number, url, _iso(now)),
+        (repo, number, url, utc_iso(now)),
     )
     lib.db.commit()
 
@@ -221,6 +218,6 @@ def decide_ask(gh: Any, ask: dict[str, Any], *, login: str, now: datetime, expir
 def set_ask(lib: Library, ask: dict[str, Any], state: str, now: datetime) -> None:
     lib.db.execute(
         "UPDATE workshop_asks SET state = ?, decided_at = ? WHERE repo = ? AND issue_number = ?",
-        (state, _iso(now), ask["repo"], ask["issue_number"]),
+        (state, utc_iso(now), ask["repo"], ask["issue_number"]),
     )
     lib.db.commit()

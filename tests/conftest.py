@@ -7,8 +7,12 @@ Everything else about a commit (what is stored, what another connection sees) st
 
 from __future__ import annotations
 
+import socket
 import sqlite3
+from collections.abc import Iterator
 from typing import Any
+
+import pytest
 
 _connect = sqlite3.connect
 
@@ -20,3 +24,22 @@ def _connect_without_waiting(*args: Any, **kwargs: Any) -> sqlite3.Connection:
 
 
 sqlite3.connect = _connect_without_waiting
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Refuse every name lookup and connection, and fail the test that tried one.
+
+    Refusing is not enough: parts of the scout catch any error and carry on, so each attempt is
+    also noted and checked when the test ends. Yields the notes."""
+    attempts: list[str] = []
+
+    def refuse(*args: Any, **_: Any) -> None:
+        attempts.append(repr(args))
+        raise OSError("a test tried to use the network")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    yield attempts
+    assert not attempts, f"a test tried to use the network: {attempts}"

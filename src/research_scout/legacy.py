@@ -35,9 +35,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .settings import load_yaml
+from .settings import load_yaml, validated
 
 Role = Literal["steward", "trustee", "enforcer"]
 Vehicle = Literal["undecided", "delaware-purpose-trust", "nonprofit-fund", "steward-trust"]
@@ -50,6 +50,8 @@ SHARE_PREFIX = "avatar-share-v1"
 
 
 class Person(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     github: str = Field(pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
     role: Role = "steward"
     # The date this person agreed in writing (ISO). Empty means asked, not yet agreed.
@@ -64,6 +66,8 @@ class Person(BaseModel):
 
 
 class Recovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # The recovery key's age PUBLIC key. Its private half exists only as shares.
     recipient: str = ""
     threshold: int = Field(default=3, ge=2, le=255)
@@ -79,10 +83,14 @@ class Recovery(BaseModel):
 
 
 class Bundle(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     every_months: int = Field(default=3, ge=1, le=12)
 
 
 class LegacyConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     vehicle: Vehicle = "undecided"
     people: list[Person] = Field(default_factory=list)
@@ -144,7 +152,7 @@ def majority(n: int) -> int:
 
 
 def load_legacy_config(path: Path) -> LegacyConfig:
-    return LegacyConfig.model_validate(load_yaml(path) or {})
+    return validated(LegacyConfig, load_yaml(path), path)
 
 
 # ---- Shamir's secret sharing over GF(2^8) ----------------------------------------------------

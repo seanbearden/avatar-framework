@@ -44,10 +44,11 @@ from .arena import ArenaConfig, OpenRouterChat, _Raw, fetch_leaderboard, known_a
 from .caps import effective_caps
 from .interests import InterestModel
 from .judges.triage import JudgeError, TriageJudge
+from .judges.turns import MAX_CONSECUTIVE_ERRORS
 from .ledger import PRICES_PER_MTOK, BudgetExceeded, Ledger, list_price
 from .library import Library
 from .modelconfig import ARENA_BASE_URL, ModelConfig
-from .promote import MAX_CONSECUTIVE_ERRORS, triage_version, verdict
+from .promote import triage_version, verdict
 
 PREFIX = "arena/"
 SOURCE = "arena"

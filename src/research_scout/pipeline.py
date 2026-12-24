@@ -109,7 +109,10 @@ def build_graph(
                 notes[f"{src.name}:{part}"] = note
             fetched.extend(items)
             if items:
-                newest[src.name] = max(i.published for i in items).astimezone(UTC).isoformat()
+                # Never past now: a date in the future would hide the days up to it from the
+                # first run after an outage.
+                last = min(max(i.published for i in items), now)
+                newest[src.name] = last.astimezone(UTC).isoformat()
         return {
             "fetched": fetched, "errors": errors, "newest": newest, "counts": counts,
             "notes": notes,
@@ -123,7 +126,7 @@ def build_graph(
             counts[item.source]["changed"] += int(changed)
         for name, value in state.get("newest", {}).items():
             prev = library.get_cursor(name)
-            if prev is None or value > prev:
+            if prev is None or value > prev or prev > now.astimezone(UTC).isoformat():
                 library.set_cursor(name, value)
         return {"counts": counts}
 
@@ -219,6 +222,9 @@ def run_judges(library: Library, judges: list[Judge], interests: InterestModel, 
 
 
 MAX_CONSECUTIVE_ERRORS = 3
+# An item that failed this often goes behind the others. Failures in a row end the step, so a few
+# items that always fail, at the top of the ranking, would keep everything else out every night.
+FAILURES_BEFORE_LAST = 2
 
 
 def select_for_triage(
@@ -231,19 +237,25 @@ def select_for_triage(
     keyword judge's favourites can never show what the keyword judge misses.
     """
     version = f"{judge.version}+{interests.fingerprint()}"
-    pool = list(library.unjudged(judge.name, version))
+    failed = library.failed_calls(judge.name)
+
+    def last(i: Item) -> bool:
+        return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
+
+    pool = sorted(library.unjudged(judge.name, version), key=last)
     if len(pool) <= judge.max_items:
         return [(i, False) for i in pool]
     # Links other agents sent go first: they are few, and on keywords they lose to a day's
     # papers almost every time, so they would sit unchecked. Vetting takes them from here.
     # Round robin across senders, a few each, so one sender's flood cannot take every slot.
-    peers = sorted((i for i in pool if i.source == PEER_SOURCE), key=lambda i: (i.published, i.id))
+    peers = [i for i in pool if i.source == PEER_SOURCE]
+    peers.sort(key=lambda i: (last(i), i.published, i.id))
     peers = fair_share(peers, peer_of, judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN)
     taken = {i.id for i in peers}
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(peers)
     prior = library.scores("keyword")
-    pool.sort(key=lambda i: (-prior.get(i.id, 0.0), i.id))
+    pool.sort(key=lambda i: (last(i), -prior.get(i.id, 0.0), i.id))
     n_explore = round(slots * judge.explore_share)
     head = pool[: slots - n_explore]
     rng = random.Random(run_id)  # reproducible from the run record
@@ -288,8 +300,13 @@ def _vetting_picks(
     fp = interests.fingerprint()
     scores = library.scores(triage.name, f"{triage.version}+{fp}")
     pool = [i for i in library.unjudged(vet.name, f"{vet.version}+{fp}") if i.id in scores]
+    failed = library.failed_escalations(f"{vet.version}+{fp}")
+
+    def last(i: Item) -> bool:
+        return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
+
     ranked = [i for i in pool if scores[i.id] >= vet.min_triage_score]
-    ranked.sort(key=lambda i: (-scores[i.id], i.id))
+    ranked.sort(key=lambda i: (last(i), -scores[i.id], i.id))
     # The slots are a day's, not a run's: what an earlier run of the same day already vetted
     # comes off them, so a scout run started by hand between two nightly ones adds the new
     # items to the library without paying for a second day of vetting.
@@ -300,7 +317,7 @@ def _vetting_picks(
     above = ranked[:max_items]
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
-    peers.sort(key=lambda i: (i.published, i.id))
+    peers.sort(key=lambda i: (last(i), i.published, i.id))
     peers = fair_share(
         peers,
         peer_of,

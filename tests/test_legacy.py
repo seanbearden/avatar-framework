@@ -87,6 +87,7 @@ def test_real_names_and_contacts_do_not_fit() -> None:
         lg.LegacyConfig.model_validate({"people": [{"github": "a"}, {"github": "A"}]})
 
 
+@pytest.mark.skipif(not (ROOT / "config").exists(), reason="reads config/, which is private")
 def test_the_file_has_no_field_for_the_avatar_to_resist_a_stop() -> None:
     """The plan's one hard line in code: nothing in the config can make the avatar keep itself
     running. Stopping stays the stewards' switch (STOP, docs/survival.md)."""

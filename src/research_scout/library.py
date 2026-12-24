@@ -463,6 +463,29 @@ class Library:
         ).fetchone()
         return int(row[0])
 
+    def failed_calls(self, purpose: str) -> dict[str, int]:
+        """Per item, the paid calls of a judge whose answer was never stored. A call that did not
+        get through costs nothing and is not counted: that is the provider's fault."""
+        return {
+            r["item_id"]: int(r["n"])
+            for r in self.db.execute(
+                "SELECT c.item_id, COUNT(*) - (SELECT COUNT(*) FROM judgements j "
+                "WHERE j.item_id = c.item_id AND j.judge = c.purpose) AS n "
+                "FROM costs c WHERE c.purpose = ? AND c.item_id IS NOT NULL "
+                "GROUP BY c.item_id HAVING n > 0",
+                (purpose,),
+            )
+        }
+
+    def failed_escalations(self, to_version: str) -> dict[str, int]:
+        """Per item, how often vetting it with this version ended in an error."""
+        rows = self.db.execute(
+            "SELECT item_id, COUNT(*) FROM escalations WHERE to_version = ? AND outcome = 'error' "
+            "GROUP BY item_id",
+            (to_version,),
+        )
+        return {r[0]: int(r[1]) for r in rows}
+
     def escalations(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT * FROM escalations ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]

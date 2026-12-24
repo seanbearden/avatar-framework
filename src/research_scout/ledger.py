@@ -27,6 +27,7 @@ PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
     "claude-opus-5-5": (4.00, 20.00),
+    "claude-opus-5-6": (4.00, 20.00),  # read 2026-12-24
 }
 
 # Gemini on Vertex AI in the avatar's own project, for private lanes without a Claude key

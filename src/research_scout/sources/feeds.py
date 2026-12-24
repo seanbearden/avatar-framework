@@ -18,7 +18,8 @@ import hashlib
 import html
 import re
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -141,13 +142,24 @@ def parse_feed(xml_text: str, feed: Feed, skipped: list[int] | None = None) -> l
     return items
 
 
+# All feeds share one cursor, and the feeds that answer move it on. One that was down for a few days,
+# or that dates a post back, would lose its posts, so the last week is read again every time (a feed
+# is one page whatever we ask for, and the library de-duplicates).
+REVISIT = timedelta(days=7)
+
+
 @register
 class FeedSource:
     name = "feeds"
     version = "1"
 
-    def __init__(self, client: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.Client | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self._client = client
+        self._now = now
         self.warnings: dict[str, str] = {}
         self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
 
@@ -155,6 +167,7 @@ class FeedSource:
         self.warnings, self.notes = {}, {}
         if not interests.feeds:
             return []
+        since = min(since, self._now() - REVISIT)
         own = self._client is None
         http = self._client or httpx.Client(
             timeout=30.0,

@@ -302,6 +302,8 @@ def clean_text(text: str, limit: int) -> str:
     """Model-written words for a public page: no @mentions (which notify people), no links
     except to GitHub, no HTML."""
     text = re.sub(r"<[^>]+>", "", text)
+    # A tag or comment left open would hide the rest of the text from whoever reads the page.
+    text = re.sub(r"<(?=[!?/A-Za-z])", "< ", text)
     text = re.sub(r"(?<![\w`])@([A-Za-z0-9-]+)", r"\1", text)
     text = re.sub(r"https?://(?!github\.com/)[^\s)]+", "(link removed)", text)
     return text.strip()[:limit]

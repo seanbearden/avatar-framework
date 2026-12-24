@@ -75,6 +75,29 @@ class Finding:
         return {"path": self.path, "line": self.line, "rule": self.rule}
 
 
+def any_of(words: Iterable[str]) -> str:
+    """A pattern for "any of these exact strings" that shares their common beginnings.
+
+    It accepts exactly what `"|".join(map(re.escape, words))` accepts. The plain form tries every
+    word at every position of every line, and the private config gives thousands of phrases: a
+    scan of the public copy took minutes. This form drops all words with another beginning at
+    the first character that differs."""
+    groups: dict[str, list[str]] = {}
+    ends = False
+    for w in dict.fromkeys(words):
+        if w:
+            groups.setdefault(w[0], []).append(w[1:])
+        else:
+            ends = True
+    parts = [
+        re.escape(first) + (re.escape(rest[0]) if len(rest) == 1 else any_of(rest))
+        for first, rest in groups.items()
+    ]
+    if ends:
+        parts.append("")  # a word ends here; the longer ones are tried first
+    return parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
+
+
 class Checker:
     """Rules (regexes) and private terms (exact words, case ignored)."""
 
@@ -91,9 +114,15 @@ class Checker:
         self.rules = [(name, re.compile(rx)) for name, rx in rules]
         self.allow = [re.compile(rx) for rx in allow]
         clean = sorted({t.strip() for t in terms if len(t.strip()) >= 3}, key=len, reverse=True)
+        # The same terms as runs of words, to find one that is broken over lines, by its first two.
+        self.runs: dict[tuple[str, str], list[tuple[str, ...]]] = {}
+        for t in clean:
+            run = tuple(w for w, _ in _words(t))
+            if len(run) >= 2:
+                self.runs.setdefault((run[0], run[1]), []).append(run)
         self.term_rx = (
             re.compile(
-                "|".join(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])" for t in clean),
+                rf"(?<![A-Za-z0-9])(?:{any_of(clean)})(?![A-Za-z0-9])",
                 re.IGNORECASE,
             )
             if clean
@@ -116,6 +145,19 @@ class Checker:
         found = [Finding(path, 0, f"name:{r}") for r in self.line_rules(path)]
         for n, line in enumerate(text.splitlines(), 1):
             found += [Finding(path, n, r) for r in self.line_rules(line)]
+        known = {f.line for f in found if f.rule == "private-term"}
+        return found + [Finding(path, n, "private-term") for n in self.wrapped(text) - known]
+
+    def wrapped(self, text: str) -> set[int]:
+        """The lines where a term starts that goes on over a line break. Only the words count:
+        a break often comes with a comment sign, a quote or an indent."""
+        words = _words(text)
+        found: set[int] = set()
+        for i in range(len(words) - 1):
+            for run in self.runs.get((words[i][0], words[i + 1][0]), ()):
+                part = words[i : i + len(run)]
+                if part[0][1] != part[-1][1] and tuple(w for w, _ in part) == run:
+                    found.add(part[0][1])
         return found
 
     def scan_file(self, root: Path, path: Path) -> list[Finding]:
@@ -140,6 +182,15 @@ class Checker:
         if self.second is not None:
             found += self.second(root)
         return found
+
+
+def _words(text: str) -> list[tuple[str, int]]:
+    """Each word in lower case, with its line."""
+    return [
+        (w, n)
+        for n, line in enumerate(text.splitlines(), 1)
+        for w in re.findall(r"[^\W_]+", line.lower())
+    ]
 
 
 def walk(root: Path) -> Iterator[Path]:

@@ -14,20 +14,33 @@ secrets, infrastructure, CI or any other code. So a skill can never widen what t
 Code. A skill module may import only plain standard-library modules from `ALLOWED_IMPORTS` and
 the skill base. No `os`, `subprocess`, `socket`, HTTP client, model SDK or other part of the
 avatar, and none of the built-ins that reach around an import (`open`, `eval`, `exec`,
-`__import__`, `getattr`, ...), nor any dunder attribute. Its outside world is the read-only
-library and the hosts it lists (base.py). The hosts are public names, never an address, a
-Google endpoint or anything internal.
+`__import__`, `getattr`, ...), nor any dunder or private name. Of an allowed module it may use
+only what that module offers as its own (`_member`): a module's namespace also holds whatever the
+module itself imported. An imported module may not be passed around, only read with a dot, so
+each such use can be looked up here. What the class says about itself (`name`, `hosts`) is stated
+once, as a literal. Its outside world is the read-only library and the hosts it lists (base.py).
+The hosts are public names, never an address, a Google endpoint or anything internal.
 
-This is a lint, not a sandbox: Python can be bent around any static check. What it buys is that
-the obvious ways out are refused before a model's code reaches the sandbox, and that the owner reads
-a skill that is plainly a reader of the library and a few named sites. The sandbox (no secrets,
-no access) and his merge are the other two locks.
+This is a lint, not a sandbox: Python can be bent around any static check. The other locks are
+the sandbox the skill is first tested in (no secrets, no access), the small handle a running
+skill gets (skills_runtime.py) and, for a skill that does not merge itself (skills_live.py),
+the owner's review.
 """
 
 from __future__ import annotations
 
 import ast
+import builtins
+import dataclasses
+import enum
+import functools
+import importlib
+import operator
 import re
+import string
+import types
+import typing
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import yaml
@@ -102,9 +115,48 @@ FORBIDDEN_NAMES = frozenset(
         "exit",
         "quit",
         "help",
+        "type",
         "__builtins__",
     }
 )
+
+# What the base offers a skill, and what it adds for a skill's test.
+BASE_NAMES = frozenset(
+    {"Context", "MAX_PUSH", "MAX_ROWS", "MAX_TEXT", "Skill", "SkillError", "SkillResult"}
+    | {"register"}
+)
+BASE_TEST_NAMES = BASE_NAMES | {"FakeContext", "library_for_tests", "run_with"}
+# Of these modules only the names listed: the rest opens files, or evaluates text as code.
+MODULE_NAMES = {
+    "xml.etree.ElementTree": frozenset(
+        {"Comment", "Element", "ParseError", "QName", "SubElement", "XML", "fromstring"}
+        | {"fromstringlist", "indent", "iselement", "tostring", "tostringlist"}
+    ),
+    "pytest": frozenset({"approx", "param", "raises"}),
+}
+# Members of allowed modules that read attributes by name, evaluate text or patch a module.
+_BANNED_MEMBERS: tuple[object, ...] = (
+    dataclasses.make_dataclass,
+    enum.global_enum,
+    functools.singledispatch,
+    functools.singledispatchmethod,
+    functools.update_wrapper,
+    functools.wraps,
+    operator.attrgetter,
+    operator.methodcaller,
+    string.Formatter,
+    typing.ForwardRef,
+    typing.get_type_hints,
+    *(getattr(builtins, n) for n in FORBIDDEN_NAMES if hasattr(builtins, n)),
+)
+# Attributes that lead from a running generator, a caught error or a pytest report to a frame.
+_FRAME_ATTRS = frozenset(
+    {"ag_code", "ag_frame", "cr_await", "cr_code", "cr_frame", "f_back", "f_builtins", "f_code"}
+    | {"f_globals", "f_locals", "frame", "gi_code", "gi_frame", "gi_yieldfrom", "obj", "tb"}
+    | {"tb_frame", "tb_next", "traceback"}
+)
+_NAMEDTUPLE = frozenset({"_asdict", "_fields", "_replace"})
+_IDENTITY = frozenset({"name", "version", "description", "gap", "hosts"})
 _HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
 _BAD_HOST = re.compile(
     r"(^|\.)(localhost|internal|local|lan|home|corp|googleapis\.com|run\.app|"
@@ -182,12 +234,217 @@ def _forbidden(tree: ast.AST, where: str) -> None:
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             raise GuardError(f"{where}: `{node.id}` is not allowed in a skill")
-        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            raise GuardError(f"{where}: dunder attribute `{node.attr}` is not allowed")
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            raise GuardError(f"{where}: dunder name `{node.id}` is not allowed")
+        if isinstance(node, ast.Attribute):
+            _attribute(node, where)
         if isinstance(node, ast.alias) and node.asname and node.asname in FORBIDDEN_NAMES:
             raise GuardError(f"{where}: import alias `{node.asname}` is not allowed")
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             raise GuardError(f"{where}: global and nonlocal are not allowed")
+        if isinstance(node, ast.ClassDef) and node.keywords:
+            raise GuardError(f"{where}: class {node.name} may not take keywords")
+        if isinstance(node, ast.MatchClass):
+            for attr in node.kwd_attrs:
+                _attr_name(attr, where)
+                if attr in ("format", "format_map"):
+                    raise GuardError(f"{where}: `{attr}` in a pattern is not allowed")
+    _formats(tree, where)
+
+
+def _attr_name(attr: str, where: str) -> None:
+    if attr.startswith("__"):
+        raise GuardError(f"{where}: dunder attribute `{attr}` is not allowed")
+    if attr in _FRAME_ATTRS:
+        raise GuardError(f"{where}: attribute `{attr}` is not allowed")
+
+
+def _attribute(node: ast.Attribute, where: str) -> None:
+    _attr_name(node.attr, where)
+    own = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
+    if node.attr.startswith("_") and not own and node.attr not in _NAMEDTUPLE:
+        raise GuardError(f"{where}: private attribute `{node.attr}` is not allowed")
+    if not isinstance(node.ctx, ast.Load) and (not own or node.attr in _IDENTITY):
+        raise GuardError(f"{where}: may set attributes only on self, not `{node.attr}`")
+
+
+def _plain_format(text: str) -> bool:
+    try:
+        fields = list(string.Formatter().parse(text))
+    except ValueError:
+        return False
+    return all(
+        f is None or (re.fullmatch(r"\w*", f) and _plain_format(spec or ""))
+        for _, f, spec, _ in fields
+    )
+
+
+def _formats(tree: ast.AST, where: str) -> None:
+    """A format string can read attributes, so it must be visible here and hold plain fields."""
+    fine = {
+        id(n.func)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "format"
+        and isinstance(n.func.value, ast.Constant)
+        and isinstance(n.func.value.value, str)
+        and _plain_format(n.func.value.value)
+    }
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute) and n.attr in ("format", "format_map"):
+            if id(n) not in fine:
+                raise GuardError(
+                    f"{where}: .{n.attr} is only for a literal string with plain fields; "
+                    "use an f-string"
+                )
+
+
+def _member(module: str, name: str, where: str) -> object:
+    """What `module.name` is, if the module offers it to a skill."""
+    full = f"{module}.{name}"
+    if module == "__future__":
+        return None
+    only = MODULE_NAMES.get(module)
+    if only is not None and name not in only:
+        raise GuardError(f"{where}: {full} is not allowed in a skill")
+    if module == "pytest":
+        return None  # not installed where merged skills load
+    mod = importlib.import_module(module)
+    public = getattr(mod, "__all__", None)
+    if name.startswith("_") or not hasattr(mod, name) or (public and name not in public):
+        raise GuardError(f"{where}: {full} is not something {module} offers")
+    got: object = getattr(mod, name)
+    _allowed_object(got, full, where)
+    return got
+
+
+def _allowed_object(got: object, full: str, where: str) -> None:
+    if (
+        isinstance(got, types.ModuleType)
+        or any(got is b for b in _BANNED_MEMBERS)
+        or (isinstance(got, type) and issubclass(got, type))
+    ):
+        raise GuardError(f"{where}: {full} is not allowed in a skill")
+
+
+def _within(path: str, allowed: frozenset[str]) -> bool:
+    return any(m == path or m.startswith(path + ".") for m in allowed)
+
+
+def _members(tree: ast.AST, where: str, allowed: frozenset[str], base: frozenset[str]) -> None:
+    """Every use of an imported module or of a name from one, looked up."""
+    modules: dict[str, str] = {}  # name in the file -> the module it is
+    decorators: set[str] = set()  # names of dataclasses.dataclass
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if not _within(a.name, allowed):
+                    raise GuardError(f"{where}: use `from {a.name} import ...`")
+                modules[a.asname or a.name.split(".")[0]] = (
+                    a.name if a.asname else a.name.split(".")[0]
+                )
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for a in node.names:
+                if a.name == "*":
+                    raise GuardError(f"{where}: `import *` is not allowed")
+                if node.level or module == BASE:
+                    if a.name not in base or a.asname:
+                        raise GuardError(f"{where}: may not import {a.name} from the skill base")
+                elif f"{module}.{a.name}" in allowed:
+                    modules[a.asname or a.name] = f"{module}.{a.name}"
+                elif module in allowed:
+                    if _member(module, a.name, where) is dataclasses.dataclass:
+                        decorators.add(a.asname or a.name)
+    for name in sorted(set(_bound(tree)) & set(modules)):
+        raise GuardError(f"{where}: `{name}` is a module here, use another name")
+    parent = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    as_decorator = {
+        id(d.func if isinstance(d, ast.Call) else d)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.ClassDef)
+        for d in n.decorator_list
+    }
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Name):
+            continue
+        top: ast.AST = node
+        chain: list[str] = []
+        while isinstance(up := parent.get(id(top)), ast.Attribute):
+            chain.append(up.attr)
+            top = up
+        got: object = dataclasses.dataclass if node.id in decorators else None
+        if node.id in modules:
+            path = modules[node.id]
+            while chain and _within(f"{path}.{chain[0]}", allowed):
+                path = f"{path}.{chain.pop(0)}"
+            if not chain or path not in allowed:
+                raise GuardError(f"{where}: `{path}` may only be used as `{path}.something`")
+            if path == "pytest" and chain in (["fixture"], ["mark", "parametrize"]):
+                continue
+            got = _member(path, chain[0], where)
+            for i, attr in enumerate(chain[1:], 2):
+                got = getattr(got, attr, None)
+                _allowed_object(got, ".".join([path, *chain[:i]]), where)
+        if got is dataclasses.dataclass and id(top) not in as_decorator:
+            raise GuardError(f"{where}: dataclass is only for decorating a class")
+
+
+def _bound(tree: ast.AST) -> Iterator[str]:
+    """Every name the code binds, except by an import."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and _stores(n):
+            yield n.id
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield n.name
+        elif isinstance(n, ast.arg):
+            yield n.arg
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and n.name:
+            yield n.name
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            yield n.rest
+
+
+def _registered(tree: ast.Module, where: str) -> None:
+    """The registered class is what it looks like: `_class_attrs` reads the attributes Python
+    will see, and nothing changes or replaces them."""
+    imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    bound = set(_bound(tree))
+    for name in ("Skill", "register"):
+        origins = [
+            isinstance(n, ast.ImportFrom) and (n.level == 1 or n.module == BASE)
+            for n in imports
+            for a in n.names
+            if (a.asname or a.name) == name
+        ]
+        if not origins or not all(origins) or name in bound:
+            raise GuardError(f"{where}: `{name}` must be the skill base's own")
+    uses = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "register"]
+    cls = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.ClassDef)
+        and any(isinstance(d, ast.Name) and d.id == "register" for d in n.decorator_list)
+    )
+    if len(uses) != 1 or len(cls.decorator_list) != 1 or len(cls.bases) != 1:
+        raise GuardError(f"{where}: exactly one class, with only @register and only Skill")
+    seen: list[str] = []
+    for stmt in cls.body:
+        outside: list[ast.AST] = [stmt]  # the parts that run while the class is made
+        if isinstance(stmt, ast.FunctionDef):
+            seen.append(stmt.name)
+            outside = [stmt.args, *stmt.decorator_list, *([stmt.returns] if stmt.returns else [])]
+        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            seen += [stmt.targets[0].id] if isinstance(stmt.targets[0], ast.Name) else ["hosts"] * 2
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            seen.append(stmt.target.id)
+        elif not isinstance(stmt, (ast.Pass, ast.Expr)):
+            raise GuardError(f"{where}: {cls.name} may hold only attributes and methods")
+        if any(isinstance(n, ast.NamedExpr) for o in outside for n in ast.walk(o)):
+            raise GuardError(f"{where}: no := in the body of {cls.name}")
+    if any(seen.count(n) > 1 for n in _IDENTITY):
+        raise GuardError(f"{where}: {cls.name} must state each of its attributes once")
 
 
 def _parse(text: str, where: str, max_lines: int) -> ast.Module:
@@ -224,13 +481,19 @@ def _class_attrs(tree: ast.Module) -> tuple[str, dict[str, object]]:
         raise GuardError("a skill module registers exactly one Skill class with @register")
     attrs: dict[str, object] = {}
     for stmt in found[0].body:
+        if isinstance(stmt, ast.FunctionDef):
+            attrs[stmt.name] = None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            target = stmt.targets[0]
-            if isinstance(target, ast.Name):
-                try:
-                    attrs[target.id] = ast.literal_eval(stmt.value)
-                except ValueError:
-                    attrs[target.id] = None
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            target, value = stmt.target, stmt.value
+        else:
+            continue
+        if isinstance(target, ast.Name):
+            try:
+                attrs[target.id] = ast.literal_eval(value)
+            except ValueError:
+                attrs[target.id] = None
     return found[0].name, attrs
 
 
@@ -245,7 +508,9 @@ def check_module(name: str, text: str) -> dict[str, object]:
             continue
         raise GuardError(f"{where}: may not import {'.' * level}{module}")
     _forbidden(tree, where)
+    _members(tree, where, ALLOWED_IMPORTS, BASE_NAMES)
     _, attrs = _class_attrs(tree)
+    _registered(tree, where)
     if attrs.get("name") != name:
         raise GuardError(f"{where}: the class's `name` must be {name!r}")
     desc = attrs.get("description")
@@ -255,14 +520,79 @@ def check_module(name: str, text: str) -> dict[str, object]:
     return attrs
 
 
-def check_test(name: str, text: str) -> None:
+def _stores(n: ast.Name) -> bool:
+    return not isinstance(n.ctx, ast.Load)
+
+
+def _fixtures(tree: ast.Module, where: str) -> None:
+    """pytest hands a test whatever its parameters name, temporary folders and a patcher too. So a
+    parameter must be a fixture of this file or one of the test's own cases."""
+    defs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    names = [d.name for d in defs]
+    names += [n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and _stores(n)]
+    known = {"self"} | {
+        d.name
+        for d in tree.body
+        if isinstance(d, ast.FunctionDef)
+        and [ast.unparse(x) for x in d.decorator_list] == ["pytest.fixture"]
+        and d.name != "request"
+        and names.count(d.name) == 1
+    }
+    for d in defs:
+        if re.match(r"pytest_|setup|teardown", d.name):
+            raise GuardError(f"{where}: `{d.name}` is not allowed in a skill's test")
+        cases: set[str] = set()
+        for dec in d.decorator_list:
+            text = ast.unparse(dec)
+            if text == "pytest.fixture":
+                continue
+            if not isinstance(dec, ast.Call) or not text.startswith("pytest.mark.parametrize("):
+                raise GuardError(f"{where}: decorator `{text[:60]}` is not allowed in a test")
+            if len(dec.args) != 2 or any(k.arg != "ids" for k in dec.keywords):
+                raise GuardError(f"{where}: parametrize takes names and values only")
+            try:
+                given = ast.literal_eval(dec.args[0])
+                given = given.split(",") if isinstance(given, str) else given
+                cases |= {n.strip() for n in given}
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise GuardError(f"{where}: parametrize's names must be literal") from exc
+        if d.name.startswith("test") or d.decorator_list:
+            a = d.args
+            for arg in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
+                if arg.arg not in known | cases:
+                    raise GuardError(f"{where}: fixture `{arg.arg}` is not allowed")
+
+
+def _top_level(tree: ast.Module) -> set[str]:
+    out: set[str] = set()
+    for n in tree.body:
+        if isinstance(n, (ast.ClassDef, ast.FunctionDef)):
+            out.add(n.name)
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            out |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return out
+
+
+def check_test(name: str, text: str, module: str | None = None) -> None:
     where = f"{TEST_DIR}/test_{name}.py"
     tree = _parse(text, where, MAX_TEST_LINES)
-    ok = ALLOWED_IMPORTS | TEST_IMPORTS | {BASE, f"research_scout.skills.{name}"}
-    for module, level in _imports(tree):
-        if level or module not in ok:
-            raise GuardError(f"{where}: may not import {'.' * level}{module}")
+    own = f"research_scout.skills.{name}"
+    ok = ALLOWED_IMPORTS | TEST_IMPORTS | {BASE, own}
+    for imported, level in _imports(tree):
+        if level or imported not in ok:
+            raise GuardError(f"{where}: may not import {'.' * level}{imported}")
     _forbidden(tree, where)
+    _members(tree, where, ALLOWED_IMPORTS | TEST_IMPORTS, BASE_TEST_NAMES)
+    mine = None if module is None else _top_level(_parse(module, own, MAX_MODULE_LINES))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == own:
+            for a in node.names:
+                if mine is not None and a.name not in mine:
+                    raise GuardError(f"{where}: {a.name} is not defined in the skill")
+    if any(n.startswith("pytest_") for n in _bound(tree)):
+        raise GuardError(f"{where}: names starting with pytest_ are not allowed")
+    _fixtures(tree, where)
     if not any(isinstance(n, ast.FunctionDef) and n.name.startswith("test_") for n in tree.body):
         raise GuardError(f"{where}: no test function")
 
@@ -335,7 +665,7 @@ def check_skill(files: SkillFiles, existing: set[str]) -> dict[str, object]:
     check_name(files.name)
     check_paths(files.paths, existing)
     attrs = check_module(files.name, files.module)
-    check_test(files.name, files.test)
+    check_test(files.name, files.test, files.module)
     check_doc(files.name, files.doc)
     check_card(files)
     return attrs

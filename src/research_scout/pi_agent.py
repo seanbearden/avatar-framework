@@ -17,6 +17,8 @@ Senses, by driver:
   knob is set to since the last report. No sound is recorded; the pin carries none.
 - ble_count: how many distinct Bluetooth LE advertisers were heard in 10 s. Addresses are
   counted in memory and never sent or stored.
+- ping: a Parallax PING))) (28015), an ultrasonic sensor with one pin for both the start pulse and
+  the echo (lgpio), in metres. Under a desk that goes up and down it reads the desk's height.
 - wifi_count: how many distinct Wi-Fi networks NetworkManager lists. Names are not sent.
 
 And outputs. When its config has a `screen`: a 128x64 OLED showing the avatar's text
@@ -50,6 +52,10 @@ LEFT_SECONDS = 60  # this long without anyone near: they left, and the screen go
 SAME_SIT_SECONDS = 300  # back within this: the same sitting goes on
 BLIND_SECONDS = 300  # no distance for this long: the sensor is off, so the screen stays lit
 PIR_WARMUP_SECONDS = 60  # a PIR switches at random for about a minute after power-up
+SOUND_M_PER_S = 344.0  # at about 21 °C
+PING_MAX_M = 3.3  # the PING)))'s range is about 3 m
+PING_TRIES = 5
+PING_SECONDS = 0.04  # its longest echo is 18.5 ms, then 200 µs of rest
 NOISE_GAP_SECONDS = 2.0  # pulses closer together than this are one noise
 
 
@@ -63,6 +69,62 @@ def model() -> str:
         return Path("/proc/device-tree/model").read_text(encoding="utf-8").strip("\x00\n")[:80]
     except OSError:
         return ""
+
+
+class Ping:
+    """A Parallax PING))) (28015) on one pin. The Pi starts it with a short high pulse and lets go
+    of the pin; 750 µs later the sensor raises the same pin for as long as the sound was under way.
+
+    lgpio and not gpiozero, because the pin has to become an input within those 750 µs. The kernel
+    stamps the edges, so Python being late does not change the distance; being so late that the
+    rising edge is missed gives no pair of edges, and that try is dropped."""
+
+    def __init__(self, pin: int, gpio: Any = None) -> None:
+        if gpio is None:
+            import lgpio as gpio  # type: ignore[import-not-found, no-redef]
+        self.gpio, self.pin = gpio, pin
+        self._edges: list[tuple[int, int]] = []  # level, nanoseconds
+        # On a Pi 5 with an older kernel the header is chip 4, as gpiozero has it.
+        chip = 4 if model().startswith("Raspberry Pi 5") and Path("/dev/gpiochip4").exists() else 0
+        self._chip = gpio.gpiochip_open(chip)
+        self._watch = gpio.callback(self._chip, pin, gpio.BOTH_EDGES, self._edge)
+
+    def _edge(self, _chip: int, _pin: int, level: int, ns: int) -> None:
+        self._edges.append((level, ns))
+
+    def once(self) -> float | None:
+        """One measurement in metres, or None when nothing usable came back."""
+        g = self.gpio
+        g.gpio_claim_output(self._chip, self.pin, 0)
+        try:
+            self._edges.clear()
+            g.gpio_write(self._chip, self.pin, 1)
+        finally:
+            g.gpio_write(self._chip, self.pin, 0)
+            g.gpio_claim_alert(self._chip, self.pin, g.BOTH_EDGES, g.SET_PULL_DOWN)
+        time.sleep(PING_SECONDS)
+        edges = list(self._edges)
+        if [level for level, _ns in edges] != [1, 0]:
+            return None
+        metres = (edges[1][1] - edges[0][1]) / 1e9 * SOUND_M_PER_S / 2
+        return metres if 0.02 <= metres <= PING_MAX_M else None
+
+    def metres(self) -> float | None:
+        """The middle one of a few tries; None unless at least three worked."""
+        got = sorted(m for m in (self.once() for _ in range(PING_TRIES)) if m is not None)
+        return round(got[len(got) // 2], 3) if len(got) >= 3 else None
+
+
+PINGS: dict[int, Ping] = {}  # pin -> its sensor, for as long as the agent runs
+
+
+def read_ping(pin: int) -> float | None:
+    if pin not in PINGS:
+        try:
+            PINGS[pin] = Ping(pin)
+        except ImportError:
+            return None
+    return PINGS[pin].metres()
 
 
 def read_distance(pins: dict[str, int]) -> float | None:
@@ -95,8 +157,18 @@ class Chair:
     The avatar supplies the distance (`cut`) under which the chair is taken (seat.py). Until it
     has one, or when the sensor gives nothing, the screen is simply lit: never dark by mistake."""
 
-    def __init__(self, pins: dict[str, int], clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        pins: dict[str, int],
+        clock: Callable[[], float] = time.monotonic,
+        floor: tuple[int, float] | None = None,
+    ):
         self.pins, self.clock = pins, clock
+        self.floor = floor  # the PING)))'s pin, and the metres to the floor over which he stands
+        self._height: tuple[float, float] | None = None  # when, metres
+        self._up = False  # the desk is up, so whoever is near is standing
+        self._down_again = float("-inf")  # after an error, not before this
+        self._other = 0  # looks in a row that say otherwise
         self.cut: float | None = None
         self.changed = threading.Event()
         self._lock = threading.Lock()
@@ -130,6 +202,28 @@ class Chair:
                 self.changed.set()
             self._seen = now
 
+    def feed_height(self, metres: float | None) -> None:
+        """The distance to the floor. The desk moved once three looks in a row say so."""
+        if metres is None or self.floor is None:
+            return
+        now = self.clock()
+        with self._lock:
+            self._height = (now, metres)
+            self._other = self._other + 1 if (metres > self.floor[1]) != self._up else 0
+            if self._other >= 3:
+                self._up, self._other = not self._up, 0
+                self._since = now  # sitting and standing are timed apart
+                self.changed.set()
+
+    def standing(self) -> bool:
+        with self._lock:
+            return self._up
+
+    def height(self) -> float | None:
+        with self._lock:
+            fresh = self._height is not None and self.clock() - self._height[0] <= 30
+            return self._height[1] if self._height is not None and fresh else None
+
     def learn(self, cut: float | None) -> None:
         with self._lock:
             if self.cut is None and cut is not None:
@@ -154,7 +248,7 @@ class Chair:
             return "" if not self._known() else self._sit if self._sitting else "away"
 
     def minutes(self) -> int | None:
-        """How long he has been sitting, or None when nobody is known to sit there."""
+        """How long he has been sitting, or standing, or None when nobody is known to be there."""
         with self._lock:
             if not self._known() or not self._sitting:
                 return None
@@ -165,10 +259,23 @@ class Chair:
             fresh = self._last is not None and self.clock() - self._last[0] <= 30
             return self._last[1] if self._last is not None and fresh else None
 
+    def look_down(self, pin: int) -> None:
+        """Its own trouble never slows the chair sensor, which the screens depend on."""
+        if self.clock() < self._down_again:
+            return
+        try:
+            self.feed_height(read_ping(pin))
+        except Exception as exc:  # noqa: BLE001 - tried again in five minutes
+            print(f"ping: {type(exc).__name__}: {exc}", file=sys.stderr)
+            self._down_again = self.clock() + 300
+
     def run(self) -> None:
         while True:
             try:
                 self.feed(read_distance(self.pins))
+                # After the other sensor, never at once: each would hear the other's sound.
+                if self.floor is not None and self.lit():
+                    self.look_down(self.floor[0])
             except Exception as exc:  # noqa: BLE001 - tried again, less often
                 print(f"chair: {type(exc).__name__}: {exc}", file=sys.stderr)
                 time.sleep(30)
@@ -296,6 +403,10 @@ def readings(cfg: dict[str, Any]) -> dict[str, Any]:
                 )
                 if value is not None:
                     body[part["keys"]["distance"]] = value
+            elif part["driver"] == "ping":
+                value = CHAIR.height() if CHAIR is not None else read_ping(int(part["pins"]["sig"]))
+                if value is not None:
+                    body[part["keys"]["distance"]] = value
             elif part["driver"] in ("motion", "noise"):
                 watch = watch_pin(int(part["pins"]["out"]), part["driver"])
                 seen = watch.take() if watch is not None else None
@@ -340,10 +451,11 @@ def post(url: str, body: dict[str, Any]) -> None:
 
 def update(cfg: dict[str, Any]) -> bool:
     """True when new files were written (the caller exits so systemd restarts it)."""
-    manifest = json.loads(_get(cfg["manifest_url"]))
+    # Everything comes from the device's own signed path: its config holds its keys.
+    base = cfg["report_url"]
+    manifest = json.loads(_get(f"{base}/manifest.json"))
     if str(manifest.get("version")) == str(cfg.get("version")):
         return False
-    base = cfg["manifest_url"].rsplit("/", 1)[0]
     fetched = {}
     for name, digest in manifest.get("files", {}).items():
         if "/" in name or name.startswith("."):
@@ -402,15 +514,16 @@ def screen_font() -> Any:
     return ImageFont.load_default()
 
 
-def face(offset: int, minutes: int | None, now: float) -> tuple[str, str]:
-    """The clock's two parts: how long he has been sitting (the date until that is known), and
-    the time. `offset` is his from UTC, so the Pi's own time zone does not matter."""
+def face(offset: int, minutes: int | None, now: float, standing: bool = False) -> tuple[str, str]:
+    """The clock's two parts: how long he has been sitting or standing (the date until that is
+    known), and the time. `offset` is his from UTC, so the Pi's own time zone does not matter."""
     t = time.gmtime(now + offset)
     clock = f"{t.tm_hour % 12 or 12}:{t.tm_min:02d}"
     if minutes is None:
         return time.strftime("%a, %b ", t) + str(t.tm_mday), clock
     hours, rest = divmod(minutes, 60)
-    return f"Sitting {hours} h {rest:02d} min" if hours else f"Sitting {rest} min", clock
+    how = "Standing" if standing else "Sitting"
+    return f"{how} {hours} h {rest:02d} min" if hours else f"{how} {rest} min", clock
 
 
 def draw_clock(device: Any, top: str, clock: str, shift: int = 0) -> None:
@@ -505,7 +618,8 @@ def screen_loop(
             for page in shown:  # every page once, even when that takes longer than a fetch
                 if ticking and offset is not None:
                     minutes = chair.minutes() if chair is not None else None
-                    draw_clock(device, *face(offset, minutes, time.time()), n % margin)
+                    up = chair is not None and chair.standing()
+                    draw_clock(device, *face(offset, minutes, time.time(), up), n % margin)
                 else:
                     draw(device, page, n % margin)
                 if dark:  # drawn first, so the old text never flashes up
@@ -533,7 +647,9 @@ def start_chair(cfg: dict[str, Any]) -> Chair | None:
     part = next((p for p in cfg.get("parts", []) if p["driver"] == "distance"), None)
     if part is None or not cfg.get("screen"):
         return None
-    CHAIR = Chair({k: int(v) for k, v in part["pins"].items()})
+    ping = next((p for p in cfg.get("parts", []) if p["driver"] == "ping"), None)
+    floor = (int(ping["pins"]["sig"]), float(ping["standing_over_m"])) if ping else None
+    CHAIR = Chair({k: int(v) for k, v in part["pins"].items()}, floor=floor)
     threading.Thread(target=CHAIR.run, daemon=True).start()
     return CHAIR
 

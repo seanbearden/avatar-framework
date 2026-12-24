@@ -62,6 +62,7 @@ def cfg(**kw: object) -> ChartsConfig:
     return ChartsConfig(enabled=True, symbols=["AAA", "BBB", "CCC"], **kw)
 
 
+@pytest.mark.skipif(not (REPO / "config").exists(), reason="reads config/, which is private")
 def test_repo_config_loads_and_respects_the_symbol_cap() -> None:
     c = load_charts_config(REPO / "config" / "charts.yaml")
     assert c.enabled is False  # the deploy switches it on once the key exists

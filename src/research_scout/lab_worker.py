@@ -221,7 +221,11 @@ def run(spec: dict[str, object]) -> dict[str, object]:
                     formula = random_3sat(int(n), alpha, rng)
                 else:
                     formula = planted_3sat(int(n), alpha, p0, rng)[0]
-                flips.append(walksat(int(n), formula, rng, max_flips, deadline))
+                used = walksat(int(n), formula, rng, max_flips, deadline)
+                if used is None and time.monotonic() > deadline:
+                    out["partial"] = True  # the clock stopped it, not the flip limit
+                    break
+                flips.append(used)
             row: dict[str, object] = {
                 "n": int(n), "alpha": alpha, "max_flips": max_flips, "flips": flips
             }  # fmt: skip

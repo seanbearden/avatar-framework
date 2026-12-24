@@ -177,3 +177,9 @@ VENDOR_MAX_ANSWERS_PER_PUSH = 3  # confirmed answers added to the funding push
 # Rung 3 groundwork (vendor_widgets.py): which chat widget a program page embeds and whether the
 # site's terms ban agents. Reads only, at most this many hosts a run, each at most monthly.
 VENDOR_MAX_WIDGET_SCANS_PER_RUN = 6
+
+# Reviews of the owner's pull requests, only when he asks for one (docs/reviews.md). Config can lower
+# these; only a reviewed commit raises them.
+REVIEW_MAX_USD_PER_REVIEW = 1.50
+REVIEW_MAX_USD_PER_DAY = 3.00  # inside the $6/day and $80/month above, never on top
+REVIEW_MAX_PER_DAY = 8

@@ -1,7 +1,6 @@
 """The experiment list: claims a computer could test, kept in one place.
 
-the owner's stance on P vs NP and unconventional computing is "the experimentalist to the
-theorist": find a precise claim and supply evidence for or against it. The vetter already
+For a precise claim, evidence for or against it is worth having. The vetter already
 writes, for each item it reads, one sentence saying what experiment could test a claim
 (`testable`). Until now that sentence appeared once in a daily digest and was gone the next
 day. This gathers them into a standing list.

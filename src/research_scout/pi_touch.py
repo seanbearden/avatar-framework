@@ -9,7 +9,7 @@ Uno only draws what it is sent and reports presses (arduino/touch.c). This file:
 - asks for four taps on crosses, once, to learn how the glass lines up with the picture;
 - shows what the avatar sends: a home page of colored tiles, each with a list behind it, and the
   finds one at a time. A tap on a button there rates the find; a tap on its text turns to the next
-  one. The most any other tap does is have a pull request's link sent to the owner;
+  one. The most any other tap does is have a link from the list sent to the owner;
 - while nobody sits in the chair, when the device also has a chair sensor, cuts the power of the
   Pi's USB ports, so the Uno, the screen and its light are off (UsbPower). Where it can't do that,
   the screen goes black instead, and a tap on it wakes it, in case the sensor missed him.
@@ -57,10 +57,12 @@ HOME_SECONDS = 180  # nobody touched it for this long: back to the home page
 COLOURS = {
     "green": (22, 110, 62), "violet": (92, 62, 150), "teal": (14, 104, 116),
     "amber": (146, 90, 14), "blue": (34, 78, 146), "slate": (62, 72, 94), "grey": (40, 46, 60),
+    "red": (164, 38, 44), "sky": (12, 108, 172), "plum": (128, 48, 112),
 }  # fmt: skip
 MARKS = {"good": (48, 178, 100), "warn": (222, 158, 40), "bad": (214, 82, 82), "quiet": (84, 96, 122)}  # fmt: skip
-TILE_W, TILE_H = 101, 101
-TILE_SPOTS = [(4 + 105 * col, 32 + 105 * line) for line in (0, 1) for col in (0, 1, 2)]
+TILE_W = 101
+TILES = 9  # three by three; up to six are drawn larger, two rows of three
+CHART_TOP, CHART_BASE = 140, 184  # of the bars on a page
 ROWS, ROW_H, FOOT_TOP = 3, 58, 204
 CROSSES = [(30, 30), (290, 60), (150, 210), (240, 180)]  # three to learn from, one to check
 FONTS = "/usr/share/fonts/truetype/dejavu/DejaVuSans{}.ttf"
@@ -404,23 +406,37 @@ def show_card(panel: Panel, card: dict[str, str], place: str) -> None:
     show_buttons(panel)
 
 
-def show_tile(panel: Panel, n: int, tile: dict[str, Any]) -> None:
-    x, y = TILE_SPOTS[n]
+def tile_spot(n: int, many: int) -> tuple[int, int, int]:
+    """Left, top and height of tile `n` when there are `many`."""
+    line, col = divmod(n, 3)
+    top, step, height = (32, 105, 101) if many <= 6 else (30, 70, 67)
+    return 4 + 105 * col, top + step * line, height
+
+
+def show_tile(panel: Panel, n: int, tile: dict[str, Any], many: int) -> None:
+    x, y, height = tile_spot(n, many)
+    low = height < 100
     ground = COLOURS.get(str(tile.get("colour")), COLOURS["grey"])
-    panel.fill(x, y, TILE_W, TILE_H, ground)
+    panel.fill(x, y, TILE_W, height, ground)
     room = TILE_W - 12
     small, label = font(11), str(tile["name"])
     name = next((f for f in (font(12, True), font(11, True)) if f.getlength(label) <= room), small)
-    write(panel, x + 6, y + 6, wrap(label, room, 1, name.getlength)[0], name, INK, ground)
+    write(panel, x + 6, y + (3 if low else 6), wrap(label, room, 1, name.getlength)[0], name,
+          INK, ground)  # fmt: skip
     big = str(tile.get("big", ""))
-    size = next((s for s in (30, 26, 22, 18, 15) if font(s, bold=True).getlength(big) <= room), 12)
-    write(panel, x + 6, y + 26 + (30 - size) // 2, big, font(size, bold=True), INK, ground)
+    sizes = (22, 18, 15) if low else (30, 26, 22, 18, 15)
+    size = next((s for s in sizes if font(s, bold=True).getlength(big) <= room), 12)
+    top = y + (16 if low else 26) + (sizes[0] - size) // 2
+    write(panel, x + 6, top, big, font(size, bold=True), INK, ground)
+    small, top, step = (font(10), y + 41, 12) if low else (small, y + 68, 14)
     for i, line in enumerate(wrap(str(tile.get("line", "")), room, 2, small.getlength)):
-        write(panel, x + 6, y + 68 + 14 * i, line, small, INK, ground)
+        write(panel, x + 6, top + step * i, line, small, INK, ground)
 
 
-def tile_at(x: int, y: int) -> int:
-    return min(x * 3 // WIDTH, 2) + (3 if y >= TILE_SPOTS[3][1] - 2 else 0)
+def tile_at(x: int, y: int, many: int) -> int:
+    lines = 2 if many <= 6 else 3
+    below = sum(y >= tile_spot(3 * line, many)[1] - 2 for line in range(1, lines))
+    return min(x * 3 // WIDTH, 2) + 3 * below
 
 
 def show_row(panel: Panel, n: int, row: dict[str, Any]) -> None:
@@ -437,11 +453,46 @@ def show_row(panel: Panel, n: int, row: dict[str, Any]) -> None:
         write(panel, 18, y + 4, line, sub, SOFT, GROUND)
 
 
-def show_foot(panel: Panel, more: bool) -> None:
+def show_page(panel: Panel, page: dict[str, Any], colour: Colour) -> None:
+    """One row's own page: its title, up to three counts, and a bar for each day."""
+    panel.fill(0, BAR, WIDTH, FOOT_TOP - BAR, GROUND)
+    face, small = font(14, bold=True), font(11)
+    for i, line in enumerate(wrap(str(page.get("title", "")), WIDTH - 16, 2, face.getlength)):
+        write(panel, 8, BAR + 5 + 17 * i, line, face, INK, GROUND)
+    for i, n in enumerate(list(page.get("numbers") or [])[:3]):
+        x = 8 + 104 * i
+        write(panel, x, 66, str(n.get("n", "")), font(22, bold=True), INK, GROUND)
+        write(panel, x, 92, str(n.get("what", "")), small, SOFT, GROUND)
+        ink = MARKS["good"] if n.get("up") else SOFT
+        write(panel, x, 106, str(n.get("was", "")), small, ink, GROUND)
+    chart = page.get("chart") or {}
+    bars = list(chart.get("bars") or [])[-14:]
+    if len(bars) < 2:
+        if bars:
+            write(panel, 8, 150, "The chart starts tomorrow, a bar a day.", font(12), SOFT, GROUND)
+        return
+    write(panel, 8, 124, str(chart.get("name", "")), small, SOFT, GROUND)
+    top = max(max(b or 0 for b in bars), 1)
+    step = (WIDTH - 16) // 14
+    for i, b in enumerate(bars):
+        if b is None:  # not counted that day: a gap, which is not a zero
+            continue
+        h = max(1, round((CHART_BASE - CHART_TOP) * b / top))
+        ink = INK if i == len(bars) - 1 else colour
+        panel.fill(8 + step * i, CHART_BASE - h, step - 3, h, ink)
+    write(panel, 8, CHART_BASE + 3, str(chart.get("from", "")), small, SOFT, GROUND)
+    end = 8 + step * len(bars)
+    if end > 100:  # clear of the first day
+        write(
+            panel, end - 3 - int(small.getlength("now")), CHART_BASE + 3, "now", small, INK, GROUND
+        )
+
+
+def show_foot(panel: Panel, left: str, right: str = "") -> None:
     face, half = font(15, bold=True), WIDTH // 2
     panel.fill(0, FOOT_TOP, WIDTH, HEIGHT - FOOT_TOP, GROUND)
-    for x, label in ((0, "Home"), (half, "More")) if more else ((0, "Home"),):
-        w = half if more else WIDTH
+    for x, label in ((0, left), (half, right)) if right else ((0, left),):
+        w = half if right else WIDTH
         panel.fill(x + 3, FOOT_TOP, w - 6, HEIGHT - FOOT_TOP - 4, BAR_COLOUR)
         write(panel, x + 3, FOOT_TOP + 7, label, face, INK, BAR_COLOUR, centre=w - 6)
 
@@ -511,7 +562,7 @@ def fetch(url: str) -> dict[str, Any]:
 
 
 def send_link(url: str, ref: str) -> bool:
-    """Asks the avatar to text the owner the link to a pull request."""
+    """Asks the avatar to text the owner the link to something on the list."""
     try:
         _request(url, {"open": ref})
     except OSError as exc:  # urllib's HTTPError is one too
@@ -579,19 +630,21 @@ Part = tuple[str, Any, Callable[[], None]]  # its name, what it says, how to dra
 
 class Pages:
     """Which page is open and what a tap on it does. Home has a tile per subject; behind each is
-    a list, and behind the first the finds with their rating buttons."""
+    a list, and behind the first the finds with their rating buttons. A row of a list may have a
+    page of its own, with its counts and a chart."""
 
     def __init__(self, panel: Panel, url: str, feed: Feed) -> None:
         self._panel, self._url, self._feed = panel, url, feed
         self._open = ""  # the open tile's id; nothing is home
         self._ticket = ""  # the find on show
         self._first = 0  # the first row on show
+        self._row = ""  # the row whose own page is open, by its `open`
         self._shown: dict[str, Any] = {}  # what each part of the picture says now
         self._page: Any = None
         self._touched = time.monotonic()
 
     def home(self) -> None:
-        self._open, self._first = "", 0
+        self._open, self._first, self._row = "", 0, ""
 
     def forget(self) -> None:
         """The picture is gone or spoiled: draw all of it next time."""
@@ -605,7 +658,7 @@ class Pages:
             "id": "finds", "name": "Finds", "colour": "green" if cards else "grey",
             "big": str(len(cards)), "line": "to rate" if cards else "none to rate",
         }  # fmt: skip
-        return [finds, *board][: len(TILE_SPOTS)]
+        return [finds, *board][:TILES]
 
     def _tile(self) -> dict[str, Any]:
         return next((t for t in self._tiles() if t["id"] == self._open), {})
@@ -616,6 +669,14 @@ class Pages:
         if self._first >= len(rows):  # the list got shorter
             self._first = 0
         return rows[self._first : self._first + ROWS], len(rows)
+
+    def _row_open(self) -> dict[str, Any] | None:
+        """The row whose page is open. None when there is none, or it left the list."""
+        rows = self._tile().get("rows") or []
+        r = next((r for r in rows if r.get("page") and r.get("open") == self._row), None)
+        if r is None:
+            self._row = ""
+        return r
 
     def _find(self) -> tuple[dict[str, str], int, int]:
         """The find on show, its place, and how many there are. Only when there are some."""
@@ -636,9 +697,11 @@ class Pages:
             left = "Avatar" if online else "Avatar: no network, trying again"
             right = time.strftime("%a, %b ") + str(time.localtime().tm_mday)
             parts: list[Part] = [("bar", (left, right), lambda: show_bar(p, left, right))]
-            for n, t in enumerate(self._tiles()):
+            tiles = self._tiles()
+            many = len(tiles)
+            for n, t in enumerate(tiles):
                 want = tuple(str(t.get(k, "")) for k in ("name", "colour", "big", "line"))
-                parts.append((f"tile {n}", want, lambda n=n, t=t: show_tile(p, n, t)))  # type: ignore[misc]
+                parts.append((f"tile {n}", want, lambda n=n, t=t: show_tile(p, n, t, many)))  # type: ignore[misc]
             return ("home", len(parts)), parts
         if self._open == "finds":
             if not cards:
@@ -648,8 +711,17 @@ class Pages:
             card, at, many = self._find()
             place = f"{at + 1} of {many}"
             return "find", [("all", (*card.values(), place), lambda: show_card(p, card, place))]
-        rows, many = self._rows()
         tile = self._tile()
+        row = self._row_open()
+        if row is not None:
+            back = f"< {tile['name']}"
+            page, colour = row["page"], COLOURS.get(str(tile.get("colour")), MARKS["quiet"])
+            return ("page", self._open, self._row), [
+                ("bar", back, lambda: show_bar(p, back)),
+                ("page", json.dumps(page), lambda: show_page(p, page, colour)),
+                ("foot", "", lambda: show_foot(p, "Back", "Send me the link")),
+            ]
+        rows, many = self._rows()
         if not rows:
             text = str(tile.get("empty") or "Nothing here right now.")
             wrapped = wrap(text, WIDTH - 20, 4, font(16).getlength)
@@ -666,7 +738,8 @@ class Pages:
         for n, r in enumerate(rows):
             want = tuple(str(r.get(k, "")) for k in ("title", "sub", "mark"))
             parts.append((f"row {n}", want, lambda n=n, r=r: show_row(p, n, r)))  # type: ignore[misc]
-        parts.append(("foot", many > ROWS, lambda: show_foot(p, many > ROWS)))
+        more = "More" if many > ROWS else ""
+        parts.append(("foot", more, lambda: show_foot(p, "Home", more)))
         return ("list", self._open, self._first, len(rows)), parts
 
     def draw(self) -> None:
@@ -696,13 +769,15 @@ class Pages:
             return
         if not self._open:
             tiles = self._tiles()
-            n = tile_at(x, y)
+            n = tile_at(x, y, len(tiles))
             if n < len(tiles):
-                left, top = TILE_SPOTS[n]
+                left, top, _ = tile_spot(n, len(tiles))
                 self._panel.fill(left, top, TILE_W, 4, INK)  # felt at once
                 self._open, self._first = str(tiles[n]["id"]), 0
             return
-        if y < BAR + 12:  # a finger is wider than the bar
+        if self._row:
+            self._tap_page(x, y)
+        elif y < BAR + 12:  # a finger is wider than the bar
             self.home()
         elif self._open == "finds":
             self._tap_find(x, y)
@@ -731,6 +806,22 @@ class Pages:
         time.sleep(NOTICE_SECONDS)
         self.forget()
 
+    def _tap_page(self, x: int, y: int) -> None:
+        if y >= FOOT_TOP - 4 and x >= WIDTH // 2:
+            self._link(self._row)
+        elif y >= FOOT_TOP - 4 or y < BAR + 12:
+            self._row = ""
+
+    def _link(self, ref: str) -> None:
+        show_bar(self._panel, "Sending you its link...")
+        sent = send_link(self._url, ref)
+        show_bar(
+            self._panel,
+            "Its link is in your Telegram." if sent else "Not sent. Try again in a moment.",
+        )
+        time.sleep(2 * NOTICE_SECONDS)
+        self._shown.pop("bar", None)
+
     def _tap_list(self, x: int, y: int) -> None:
         rows, many = self._rows()
         n = (y - BAR - 2) // ROW_H
@@ -740,14 +831,10 @@ class Pages:
             else:
                 self.home()
         elif n < len(rows) and rows[n].get("open"):
-            show_bar(self._panel, "Sending you its link...")
-            sent = send_link(self._url, str(rows[n]["open"]))
-            show_bar(
-                self._panel,
-                "Its link is in your Telegram." if sent else "Not sent. Try again in a moment.",
-            )
-            time.sleep(2 * NOTICE_SECONDS)
-            self._shown.pop("bar", None)
+            if rows[n].get("page"):
+                self._row = str(rows[n]["open"])
+            else:
+                self._link(str(rows[n]["open"]))
 
 
 # ---- the loop ------------------------------------------------------------------------------------

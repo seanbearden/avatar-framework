@@ -109,6 +109,22 @@ class LiveContext:
             self._conn.close()
 
 
+class _Handle:
+    """What a skill is given: the time, `query` and `fetch`. Its own code runs with this object in
+    hand, so the hosts, the limits, the library's path and the HTTP client are not on it."""
+
+    __slots__ = ("fetch", "now", "query")
+
+    def __init__(self, ctx: LiveContext) -> None:
+        def query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+            return ctx.query(sql, params)
+
+        def fetch(url: str) -> str:
+            return ctx.fetch(url)
+
+        self.now, self.query, self.fetch = ctx.now, query, fetch
+
+
 def _state(lib: Any) -> dict[str, Any]:
     raw = lib.get_cursor(STATE_CURSOR)
     try:
@@ -160,7 +176,7 @@ def run_skills(
         t0 = time.monotonic()
         try:
             with deadline(cfg.seconds_per_skill):
-                out: SkillResult = run_with(cls, ctx)
+                out: SkillResult = run_with(cls, _Handle(ctx))
         except Exception as exc:  # noqa: BLE001 - one broken skill never stops the others
             s["fails"] = int(s.get("fails", 0)) + 1
             s["error"] = f"{type(exc).__name__}: {exc}"[:300]

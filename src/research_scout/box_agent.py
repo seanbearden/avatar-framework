@@ -40,12 +40,14 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+HOME = Path(__file__).resolve().parent
 try:  # on the box the generator is a file beside this one
+    if __name__ == "__main__":  # `python3 -I` leaves this file's own folder off the path
+        sys.path.append(str(HOME))
     import lab_worker  # type: ignore[import-not-found]
 except ImportError:  # in the avatar's own tests it is in the package
     from research_scout import lab_worker
 
-HOME = Path(__file__).resolve().parent
 UPDATE_SECONDS = 6 * 3600
 IDLE_SECONDS = 600
 USER_AGENT = "avatar-box-agent"

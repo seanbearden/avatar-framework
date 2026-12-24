@@ -5,7 +5,8 @@ Each round, with no person involved:
 1. Read Arena's public leaderboard (arena.ai, formerly LMArena; the dataset is published under
    CC BY 4.0) to learn which models the wider world currently rates highest.
 2. Ask OpenRouter which models it serves for free right now.
-3. Nominate the free models that rank highest on Arena as challengers.
+3. Nominate the free models that rank highest on Arena as challengers. A free endpoint that
+   refuses (they are often rate-limited for everyone at once) gives its place to the next.
 4. Have each challenger do the scout's real triage job on items whose answer is known, through
    OpenRouter's free endpoints. Cost: $0. Only `:free` models are ever called from here, and
    the number of calls per round stays under the free daily allowance.
@@ -27,6 +28,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,6 +62,17 @@ class ArenaConfig(BaseModel):
     # Free calls per round spent on testing the bot's own rewrites of the triage guidance.
     # Together with the line above this stays under the 50-a-day free allowance.
     prompt_calls_per_round: int = Field(default=15, ge=0, le=1000)
+    # How far down the ranking a round may go when free models refuse to answer. One refused
+    # call is all such a model costs.
+    max_tries: int = Field(default=12, ge=1, le=50)
+    # How many items with a known answer both arenas test on, half useful and half not, the owner's
+    # own ratings first. Without a limit a slow free model would never finish: the pile of
+    # stand-in answers grows faster than a day's calls.
+    test_items: int = Field(default=40, ge=20, le=400)
+    # Wall-clock limits: the arena rides along with the scout's job, which has a timeout. No
+    # new call starts after the limit.
+    max_seconds_per_round: float = Field(default=240.0, gt=0, le=1200)
+    prompt_seconds_per_round: float = Field(default=150.0, gt=0, le=1200)
     max_output_tokens: int = Field(default=1500, ge=256, le=8000)
     # Use the vetter's verdicts as stand-in answers while ratings are few.
     proxy_labels: bool = True
@@ -148,6 +162,8 @@ def nominate(board: dict[str, float], free: dict[str, str], k: int) -> list[Nomi
     name order, so a round still has contestants when the leaderboard cannot be read."""
     ranked = []
     for model_id, name in free.items():
+        if model_id.startswith("~"):  # an alias ("~lab/model-latest") of a model also listed
+            continue
         key = normalize(name)
         rating = board.get(key)
         if rating is None:  # 'gemini 4 neon preview' still matches 'gemini 4 neon'
@@ -274,6 +290,34 @@ def known_answers(lib: Library, *, proxy: bool) -> tuple[dict[str, bool], int, i
     return labels, n_real, len(labels) - n_real
 
 
+def test_set(labels: dict[str, bool], size: int) -> list[str]:
+    """The items both arenas test on: at most `size`, half useful and half not where there are
+    enough of each, alternating so that a half-finished test already has both kinds.
+
+    `labels` comes from known_answers: his ratings first, oldest first, then the stand-ins. So
+    the set stays the same from day to day, and a new rating of his takes a stand-in's place."""
+    yes = [i for i, good in labels.items() if good]
+    no = [i for i, good in labels.items() if not good]
+    half = size // 2
+    n_yes = min(len(yes), max(half, size - len(no)))
+    n_no = min(len(no), size - n_yes)
+    out: list[str] = []
+    for k in range(max(n_yes, n_no)):
+        out += yes[k : k + 1] if k < n_yes else []
+        out += no[k : k + 1] if k < n_no else []
+    return out
+
+
+def _limit(seconds: float, time_left: Callable[[], float | None] | None) -> float:
+    left = time_left() if time_left is not None else None
+    return seconds if left is None else min(seconds, left)
+
+
+def refused(exc: BaseException) -> bool:
+    """The endpoint did not answer (rate limit, gone, timeout), as opposed to a bad reply."""
+    return isinstance(exc, httpx.HTTPError) or isinstance(exc.__cause__, httpx.HTTPError)
+
+
 # ---- a round -----------------------------------------------------------------------------
 
 
@@ -285,8 +329,12 @@ def run_round(
     *,
     client: httpx.Client | None = None,
     chat_factory: Any = None,
+    time_left: Callable[[], float | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    """One unattended round. Returns what was nominated, run and concluded."""
+    """One unattended round. Returns what was nominated, run and concluded.
+
+    `time_left` is what the job around it can still spare, in seconds (None: no limit known)."""
     http = client or httpx.Client(timeout=30.0)
     make = chat_factory or (lambda m: openrouter_chat(m, cfg.max_output_tokens, client))
     out: dict[str, Any] = {"notes": [], "judged": {}, "skipped": 0, "stopped": None}
@@ -296,27 +344,37 @@ def run_round(
     except (httpx.HTTPError, ValueError) as exc:
         board = {}
         out["notes"].append(f"Arena leaderboard not read ({type(exc).__name__}); unranked picks")
-    nominees = nominate(board, fetch_free_models(http), cfg.contestants)
-    out["nominees"] = [
-        {"model": n.model, "name": n.name, "arena_rating": n.arena_rating} for n in nominees
-    ]
+    ranked = nominate(board, fetch_free_models(http), max(cfg.max_tries, cfg.contestants))
+    nominees: list[Nominee] = []  # the ones that did some judging, or have none left to do
+    refusals: list[str] = []
 
     labels, n_real, n_proxy = known_answers(lib, proxy=cfg.proxy_labels)
     out["answers"] = {"yours": n_real, "vetter_stand_ins": n_proxy}
-    items = sorted(labels)
+    items = test_set({i: v for i, v in labels.items() if lib.get_item(i)}, cfg.test_items)
+    out["test_items"] = len(items)
     champion = models.triage.model
-    run_id = lib.start_run("arena", {"champion": champion, "nominees": out["nominees"]})
+    run_id = lib.start_run("arena", {"champion": champion, "ranked": [n.model for n in ranked]})
     ledger = Ledger(lib, effective_caps(), run_id=run_id)
     calls = 0
+    started = clock()
+    limit = _limit(cfg.max_seconds_per_round, time_left)
     try:
         # The champion is only run here when the owner has switched paid triage on; otherwise its
         # existing scores are used and it may have none yet.
-        contestants: list[tuple[str, Any]] = [(n.model, make) for n in nominees]
+        contestants: list[tuple[str, Any, Nominee | None]] = [(n.model, make, n) for n in ranked]
         if models.triage.enabled and not is_free(champion):
-            contestants.insert(0, (champion, lambda m: make_chat_model(models.triage)))
-        share = max(1, cfg.max_calls_per_round // max(1, len(nominees)))
-        for model, factory in contestants:
+            contestants.insert(0, (champion, lambda m: make_chat_model(models.triage), None))
+        places = max(1, min(cfg.contestants, len(ranked)))
+        share = max(1, cfg.max_calls_per_round // places)
+        for model, factory, nominee in contestants:
             free = is_free(model)
+            if free and len(nominees) >= cfg.contestants:
+                break
+            # Each place gets an equal part of the time that is left, so one slow model does
+            # not use up the round.
+            now = clock()
+            until = now + (started + limit - now) / max(1, places - len(nominees))
+            answered, turned_away = False, ""
             judge = TriageJudge(
                 factory(model),
                 ledger,
@@ -331,7 +389,7 @@ def run_round(
                 item = lib.get_item(item_id)
                 if item is None or item_id in have:
                     continue
-                if free and (used >= share or calls >= cfg.max_calls_per_round):
+                if free and (used >= share or calls >= cfg.max_calls_per_round or clock() >= until):
                     break
                 used, calls = used + free, calls + free
                 try:
@@ -340,17 +398,39 @@ def run_round(
                     out["stopped"] = f"budget: {exc}"
                     break
                 except (JudgeError, httpx.HTTPError, RuntimeError) as exc:
+                    if free and not answered and refused(exc):
+                        turned_away = str(exc)[:120]
+                        break
+                    answered = answered or not refused(exc)
                     out["skipped"] += 1
                     streak += 1
                     if streak >= MAX_CONSECUTIVE_ERRORS:
                         out["notes"].append(f"{model}: gave up after {streak} failures ({exc})")
                         break
                     continue
-                streak = 0
+                streak, answered = 0, True
                 j.payload["arena"] = True
                 lib.add_judgement(j, run_id)
                 out["judged"][model] += 1
+            # A place is for a model that can do the job. One that gave nothing usable in this
+            # round leaves its place to the next, and is asked again in the next round.
+            if used and not out["judged"][model] and nominee is not None:
+                turned_away = turned_away or "no usable reply"
+            if turned_away:
+                del out["judged"][model]
+                refusals.append(f"{model} ({turned_away})")
+            elif nominee is not None:
+                nominees.append(nominee)
+        out["refused"] = len(refusals)
+        if refusals:
+            more = f", and {len(refusals) - 1} more" if len(refusals) > 1 else ""
+            out["notes"].append(
+                f"gave no usable reply, so the next in line took over: {refusals[0]}{more}"
+            )
     finally:
+        out["nominees"] = [
+            {"model": n.model, "name": n.name, "arena_rating": n.arena_rating} for n in nominees
+        ]
         out["usd"] = round(ledger.job_spent, 6)
         out["free_calls"] = calls
         lib.finish_run(run_id, "ok" if not out["stopped"] else "partial", out)
@@ -429,7 +509,8 @@ def draft_guidance(http: httpx.Client, model: str, api_key: str, current: str, m
             "messages": [
                 {"role": "user", "content": REWRITE.format(current=current, misses=misses)}
             ],
-            "max_tokens": 1200,
+            # Most free models think first, and that counts too.
+            "max_tokens": 4000,
         },
     )
     r.raise_for_status()
@@ -444,6 +525,8 @@ def run_prompt_round(
     *,
     client: httpx.Client | None = None,
     chat_factory: Any = None,
+    time_left: Callable[[], float | None] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """One unattended round of prompt against prompt, on one free model.
 
@@ -460,28 +543,41 @@ def run_prompt_round(
     current = clean_guidance(current_guidance)
     parent = prompt_tag(current)
     labels, n_real, n_proxy = known_answers(lib, proxy=cfg.proxy_labels)
-    items = sorted(labels)
+    items = test_set({i: v for i, v in labels.items() if lib.get_item(i)}, cfg.test_items)
 
     # The test bench: the free model that has already judged the most labelled items under the
-    # current guidance (the model arena puts them there), so nothing is paid for twice.
+    # current guidance (the model arena puts them there), so nothing is paid for twice. One
+    # with a rewrite already on trial comes first. When the first refuses, the next is asked.
     fp = f"+{interests.fingerprint()}"
-    bench, best = None, 0
+    on_trial = {
+        r["model"]
+        for r in lib.db.execute(
+            "SELECT model FROM prompt_candidates WHERE status = 'testing' AND parent_tag = ?",
+            (parent,),
+        )
+    }
+    benches: list[tuple[bool, int, str]] = []
     for ver in lib.versions("triage"):
         if ver.startswith(f"{parent}:{PREFIX}") and ver.endswith(fp):
-            n = sum(i in labels for i in lib.scores("triage", ver))
-            if n > best:
-                bench, best = ver[len(parent) + 1 : -len(fp)], n
-    if bench is None or not is_free(bench):
+            model = ver[len(parent) + 1 : -len(fp)]
+            have = lib.scores("triage", ver)
+            if (n := sum(i in have for i in items)) and is_free(model):
+                benches.append((model in on_trial, n, model))
+    benches.sort(key=lambda b: (not b[0], -b[1], b[2]))
+    if not benches:
         out["notes"].append(
             "no free model has judged labelled items yet; the model arena goes first"
         )
         return out
-    out["bench"] = bench
-
-    run_id = lib.start_run("prompt-arena", {"bench": bench, "parent": parent})
+    run_id = lib.start_run("prompt-arena", {"benches": [b[2] for b in benches], "parent": parent})
     ledger = Ledger(lib, effective_caps(), run_id=run_id)
+    until = clock() + _limit(cfg.prompt_seconds_per_round, time_left)
 
-    def judge_with(guidance: str | None) -> None:
+    def spent() -> bool:
+        return bool(out["free_calls"] >= budget or clock() >= until)
+
+    def judge_with(bench: str, guidance: str | None) -> bool:
+        """Judge what is still unjudged. False when the model refused its first call."""
         judge = TriageJudge(
             make(bench),
             ledger,
@@ -491,42 +587,54 @@ def run_prompt_round(
             guidance=guidance,
         )
         have = lib.scores("triage", triage_version(bench, interests, guidance))
-        streak = 0
+        streak, answered = 0, False
         for item_id in items:
             item = lib.get_item(item_id)
             if item is None or item_id in have:
                 continue
-            if out["free_calls"] >= budget:
-                return
+            if spent():
+                return True
             out["free_calls"] += 1
             try:
                 j = judge.judge(item, interests)
             except (JudgeError, BudgetExceeded, httpx.HTTPError, RuntimeError) as exc:
+                if not answered and refused(exc):
+                    out["notes"].append(f"{bench} did not answer ({str(exc)[:120]})")
+                    return False
+                answered = answered or not refused(exc)
                 streak += 1
                 if streak >= MAX_CONSECUTIVE_ERRORS:
                     out["notes"].append(f"gave up after {streak} failures ({exc})")
-                    return
+                    return True
                 continue
-            streak = 0
+            streak, answered = 0, True
             j.payload["arena"] = True
             lib.add_judgement(j, run_id)
+        return True
 
-    try:
-        judge_with(current)  # finish the baseline first
+    def round_on(bench: str) -> bool:
+        """The round on one model. False when it refused, so that another can be asked."""
+        out["bench"] = bench
+        if not judge_with(bench, current):  # finish the baseline first
+            return False
+        base = lib.scores("triage", triage_version(bench, interests, current))
+        if any(i not in base for i in items) and spent():
+            return True
         row = lib.db.execute(
             "SELECT tag, guidance FROM prompt_candidates WHERE status = 'testing' "
             "AND parent_tag = ? AND model = ? ORDER BY created_at LIMIT 1",
             (parent, bench),
         ).fetchone()
-        if row is None and out["free_calls"] < budget:
-            base = lib.scores("triage", triage_version(bench, interests, current))
+        if row is None and not spent():
             out["free_calls"] += 1
             try:
                 text = draft_guidance(
                     http, bench, key, current or GUIDANCE, _misses(lib, base, labels)
                 )
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-                out["notes"].append(f"no rewrite drafted ({type(exc).__name__})")
+                out["notes"].append(f"{bench}: no rewrite drafted ({type(exc).__name__})")
+                if refused(exc):
+                    return False
                 text = ""
             problem = valid_guidance(text) if text else "empty"
             tag = prompt_tag(text) if text else ""
@@ -548,15 +656,19 @@ def run_prompt_round(
                 out["notes"].append(f"rewrite discarded: {problem or 'already tried'}")
         if row is not None:
             out["candidate"] = row["tag"]
-            judge_with(row["guidance"])
+            if not judge_with(bench, row["guidance"]):
+                return False
             v = verdict(
                 lib, interests, bench, bench, labels=labels,
                 champion_guidance=current, challenger_guidance=row["guidance"],
             )  # fmt: skip
             out["verdict"] = v.render()
             out["decision"], out["why"] = v.decision, v.why
-            scored = len(lib.scores("triage", triage_version(bench, interests, row["guidance"])))
-            if v.decision != "no_verdict" and scored >= sum(i in labels for i in items):
+            scores = lib.scores("triage", triage_version(bench, interests, row["guidance"]))
+            missing = sum(i not in scores for i in items)
+            # A free model now and then never manages one item; that must not keep the
+            # rewrite on trial for ever.
+            if v.decision != "no_verdict" and missing <= len(items) // 10:
                 status = "won" if v.decision == "promote" else "lost"
                 with lib.db:
                     lib.db.execute(
@@ -564,6 +676,12 @@ def run_prompt_round(
                         (status, row["tag"]),
                     )
                 out["status"] = status
+        return True
+
+    try:
+        for _, _, bench in benches:
+            if round_on(bench) or spent():
+                break
     finally:
         out["usd"] = round(ledger.job_spent, 6)
         lib.finish_run(run_id, "ok", out)

@@ -15,7 +15,7 @@ README when GitHub had only refused the call:
 
     no_readme            GitHub says the repository has none (404)
     readme_unreachable   the call failed or was refused (a rate limit, most often)
-    paper_unreachable    arXiv did not answer for the page or the PDF
+    paper_unreachable    no text, and arXiv did not answer for the page or for the PDF
 
 An item whose evidence is missing waits a run or two before it is vetted (pipeline.py).
 
@@ -27,6 +27,7 @@ does not open says so in the evidence, which is itself a finding.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import html
 import os
@@ -39,9 +40,10 @@ import httpx
 
 from .models import Item
 from .papers import PaperReader, arxiv_id
-from .safeurl import UnsafeAddress, check_url, resolve
+from .safeurl import ACCEPT_ENCODING, UnsafeAddress, check_url, read_up_to, resolve, within
 
-README_URL = "https://api.github.com/repos/{full_name}/readme"
+REPO_URL = "https://api.github.com/repos/{full_name}"
+README_URL = REPO_URL + "/readme"
 README_CHARS = 12_000
 USER_AGENT = "research-scout/0.1"
 PEERS = "peers"  # peers.SOURCE; not imported, so this module loads without the peers lane
@@ -165,16 +167,33 @@ def github_auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+def _private(about: httpx.Response) -> bool:
+    try:
+        return bool(about.json().get("private"))
+    except (ValueError, AttributeError):
+        return False
+
+
 def _readme(full_name: str, http: httpx.Client) -> Evidence:
+    auth = github_auth()
     try:
         resp = http.get(
             README_URL.format(full_name=full_name),
             headers={
                 "Accept": "application/vnd.github.raw+json",
                 "X-GitHub-Api-Version": "2022-11-28",
-                **github_auth(),
+                **auth,
             },
+            follow_redirects=True,  # a renamed repository answers 301 with its new address
         )
+        if auth and resp.status_code == 200:
+            # The token can also read the avatar's private repositories. A link to one of
+            # those gets what anyone else would get.
+            about = http.get(REPO_URL.format(full_name=full_name), headers=auth)
+            if about.status_code != 200:
+                return Evidence("", "readme_unreachable")
+            if _private(about):
+                return Evidence("", "no_readme")
     except httpx.HTTPError:
         return Evidence("", "readme_unreachable")
     if resp.status_code == 404 or (resp.status_code == 200 and not resp.text.strip()):
@@ -186,10 +205,37 @@ def _readme(full_name: str, http: httpx.Client) -> Evidence:
 
 PAGE_CHARS = 12_000
 PAGE_BYTES = 512 * 1024
+PAGE_SECONDS = 60.0
 MAX_REDIRECTS = 3
-_TAG = re.compile(r"<(script|style|noscript|svg)[^>]*>.*?</\1>|<[^>]+>", re.S | re.I)
-_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.S | re.I)
+# No pattern here may scan past the next "<": a page of nothing but "<" would take minutes.
+_TAG = re.compile(r"<(?:(script|style|noscript|svg)\b[^<>]*|[^<>]+)>", re.I)
+_TITLE = re.compile(r"<title\b[^<>]*>([^<]*)", re.I)
 _TEXTUAL = ("text/", "application/json", "application/xml", "application/xhtml")
+
+
+def _page_text(raw: str) -> str:
+    """An HTML page without its tags, scripts, styles and drawings, in one pass."""
+    out: list[str] = []
+    pos = 0
+    unclosed: set[str] = set()
+    while m := _TAG.search(raw, pos):
+        out.append(raw[pos : m.start()])
+        pos = m.end()
+        name = (m.group(1) or "").lower()
+        if name and name not in unclosed:
+            if end := re.compile(f"</{name}", re.I).search(raw, pos):
+                pos = end.start()
+            else:
+                unclosed.add(name)
+    return " ".join(html.unescape(" ".join([*out, raw[pos:]])).split())
+
+
+def _charset(name: str | None) -> str:
+    try:
+        found = codecs.lookup(name or "utf-8").name
+    except LookupError:
+        return "utf-8"
+    return "utf-8" if found == "punycode" else found  # punycode takes a minute for 512 KB
 
 
 def _unreachable(url: str, why: str) -> Evidence:
@@ -205,13 +251,22 @@ def read_page(url: str, http: httpx.Client, resolver: object | None = None) -> E
 
     Same rules as everything else the peers lane opens: https on port 443, every address the
     host resolves to must be public, at most three redirects (each checked again), at most
-    512 KB read. Never raises."""
+    512 KB read, and a minute for all of it. Never raises."""
+    try:
+        return within(PAGE_SECONDS, lambda: _read_page(url, http, resolver))
+    except httpx.HTTPError as exc:
+        return _unreachable(url, type(exc).__name__)
+
+
+def _read_page(url: str, http: httpx.Client, resolver: object | None) -> Evidence:
     res = resolver or resolve
     current = url
     try:
         for _ in range(MAX_REDIRECTS + 1):
             check_url(current, res)  # type: ignore[arg-type]
-            with http.stream("GET", current, follow_redirects=False) as resp:
+            with http.stream(
+                "GET", current, headers=ACCEPT_ENCODING, follow_redirects=False
+            ) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     nxt = resp.headers.get("location", "")
                     if not nxt:
@@ -227,13 +282,8 @@ def read_page(url: str, http: httpx.Client, resolver: object | None = None) -> E
                 ctype = msg.get_content_type()
                 if not ctype.startswith(_TEXTUAL):
                     return _unreachable(url, f"it is a {ctype} file, not a page")
-                body = b""
-                for chunk in resp.iter_bytes():
-                    body += chunk
-                    if len(body) > PAGE_BYTES:
-                        body = body[:PAGE_BYTES]
-                        break
-                raw = body.decode(msg.get_content_charset() or "utf-8", errors="replace")
+                body = read_up_to(resp, PAGE_BYTES)
+                raw = body.decode(_charset(msg.get_content_charset()), errors="replace")
                 break
         else:
             return _unreachable(url, f"more than {MAX_REDIRECTS} redirects")
@@ -245,7 +295,7 @@ def read_page(url: str, http: httpx.Client, resolver: object | None = None) -> E
     if "html" in ctype:
         m = _TITLE.search(raw)
         title = " ".join(html.unescape(m.group(1)).split())[:200] if m else ""
-        text = " ".join(html.unescape(_TAG.sub(" ", raw)).split())
+        text = _page_text(raw)
     else:
         text = raw.strip()
     if not text:

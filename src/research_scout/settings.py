@@ -20,11 +20,15 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import yaml
 
 ENV = "AVATAR_OVERRIDES"
+
+# libyaml's safe loader reads the same files about ten times faster; a PyYAML built without
+# libyaml has only the plain one.
+_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # file name -> dotted paths that may be overridden
 ALLOWED: dict[str, frozenset[str]] = {
@@ -84,6 +88,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "guardian": frozenset({"enabled"}),
     "dev": frozenset({"enabled"}),
     "ideas": frozenset({"enabled"}),
+    "review": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),
 }
 
@@ -142,12 +147,17 @@ def merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def read_yaml(text: str | IO[str]) -> Any:
+    """`yaml.safe_load`, through libyaml where it is there."""
+    return yaml.load(text, Loader=_LOADER)  # noqa: S506 - a safe loader
+
+
 def load_yaml(path: Path) -> dict[str, Any]:
     """The YAML file at `path` (empty if missing), with its overrides applied."""
     data: Any = {}
     if path.exists():
         with path.open(encoding="utf-8") as fh:
-            data = yaml.safe_load(fh) or {}
+            data = read_yaml(fh) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path} must hold a mapping")
     over = current().get(path.stem)

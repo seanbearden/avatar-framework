@@ -1,0 +1,164 @@
+# Guide
+
+How a run works, and how to change each part. The code blocks marked `python` run as they
+are, in order; `tests/test_guide.py` runs them.
+
+## A run
+
+```text
+sources -> library -> keyword judge -> triage -> vetting -> second looks at held items
+           (SQLite)   free             paid      paid       paid, only on new evidence
+```
+
+`run_scout` in [`pipeline.py`](../src/research_scout/pipeline.py) does all of it. The paid steps
+exist only when you pass a triage judge and a vetting judge.
+
+- A source that fails is recorded and the run goes on with the others. Its bookmark does not
+  move, so the next run covers the gap.
+- No judgement is overwritten. A new judge, prompt or interests file scores everything again beside
+  the old scores, which is what lets you compare them.
+
+## Your interests
+
+A `problem` has a statement in your own words, which language models read, and keywords, which
+the free judge counts.
+
+```python
+from research_scout.interests import InterestModel
+
+interests = InterestModel.model_validate(
+    {
+        "problems": [
+            {
+                "id": "tides",
+                "statement": "I want better tide forecasts for small harbours.",
+                "keywords": ["tide", "harbour", "sea level"],
+            }
+        ]
+    }
+)
+```
+
+[`examples/interests.yaml`](../examples/interests.yaml) is the same thing as a file, with
+the search terms for each source. `load_interests(path)` reads it.
+
+## Add a source
+
+A source has a name, a version and `fetch`, which returns what is new since a time.
+Storage, duplicates and bookmarks are the pipeline's job.
+
+```python
+from datetime import UTC, datetime
+
+from research_scout.models import Item
+
+
+class HarbourNews:
+    name = "harbour-news"
+    version = "1"
+
+    def fetch(self, since, interests):
+        return [
+            Item(
+                id="harbour-news:1",  # stable, and starts with the source's name
+                source=self.name,
+                title="A tide gauge you can build in a harbour",
+                abstract="Plans, code and a year of sea level readings.",
+                url="https://example.com/tide-gauge",
+                published=datetime.now(UTC),
+            )
+        ]
+```
+
+## Add a judge
+
+A free judge maps an item to a score between 0 and 1. Change `version` whenever its logic
+changes, and the library is scored again.
+
+```python
+from research_scout.judges.base import effective_version
+from research_scout.models import Judgement
+
+
+class BuildableJudge:
+    """Likes things you can build."""
+
+    name = "buildable"
+    version = "1"
+
+    def judge(self, item, interests):
+        hit = "build" in item.title.lower()
+        return Judgement(
+            judge=self.name,
+            judge_version=effective_version(self, interests),
+            item_id=item.id,
+            score=1.0 if hit else 0.0,
+        )
+```
+
+## Run it and read the library
+
+```python
+from research_scout.judges.keyword import KeywordJudge
+from research_scout.library import Library
+from research_scout.pipeline import run_scout
+
+library = Library(":memory:")  # or a file name
+result = run_scout(library, [HarbourNews()], [KeywordJudge(), BuildableJudge()], interests)
+assert result["status"] == "ok"
+
+for item, judgement in library.top("keyword", limit=10):
+    print(round(judgement.score, 2), item.title, judgement.payload["matched"])
+```
+
+The library is an ordinary SQLite file, so any SQL tool opens it. The main tables are `items`,
+`sightings`, `judgements`, `escalations`, `costs`, `feedback` and `runs`.
+
+```python
+rows = library.db.execute("SELECT judge, COUNT(*), AVG(score) FROM judgements GROUP BY judge")
+print([tuple(r) for r in rows])
+```
+
+Tell it what you thought of a find. Your ratings are what a new model is measured against:
+
+```python
+library.add_feedback("harbour-news:1", "useful")  # or not_useful, knew_it, wrong
+```
+
+## Use a language model
+
+`TriageJudge` and `VetJudge` take any chat model with LangChain's `with_structured_output`.
+[`examples/quickstart.py`](../examples/quickstart.py) builds both, for a real model and for the
+stand-in. A model needs a price before the ledger allows a call: Claude's are in
+[`ledger.py`](../src/research_scout/ledger.py), with the date they were read, so check them
+against the provider's current list. OpenRouter's `:free` models cost nothing and need none.
+
+`promote.py` compares two models on the items you rated and says which one ranks them better, with the
+uncertainty of the difference. It proposes; it does not switch.
+
+## Limits
+
+[`caps.py`](../src/research_scout/caps.py) holds the limits per run, day and month as constants.
+At run time they can only go down:
+
+```python
+from research_scout.caps import MAX_USD_PER_JOB, effective_caps
+
+assert effective_caps(usd_per_job=0.10).usd_per_job == 0.10
+assert effective_caps(usd_per_job=1_000_000).usd_per_job == MAX_USD_PER_JOB
+```
+
+To raise one, edit the constant, so that the change is a commit someone can see.
+
+## Publish your own private repository this way
+
+`src/public_layer` needs one file, `config/public_layer.yaml`: which files are candidates, which
+names to replace, which words must never appear, and where the copy goes. The models at the top
+of [`export.py`](../src/public_layer/export.py) are the full list of settings. Then:
+
+```bash
+python -m public_layer.cli --root /path/to/private/repo export --out /tmp/public --report /tmp/report.json
+```
+
+A file with any finding is left out, and so is code that imports it. The finished copy is
+scanned again, and one finding there blocks it.

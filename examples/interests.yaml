@@ -1,0 +1,23 @@
+# What the scout looks for, in plain words. Copy this file, make it yours, and run
+#   python examples/quickstart.py --live --interests my-interests.yaml
+owner: "a curious person"
+
+problems:
+  - id: bird-sound
+    statement: >
+      I want to know which birds visit my garden, from sound alone, with microphones that cost
+      almost nothing. Working tools and honest measurements matter more to me than new theory.
+    # The free keyword judge counts these; a language model reads the statement instead.
+    keywords: [bird, birdsong, bioacoustic, bioacoustics, microphone, audio classification]
+    weight: 1.0
+  - id: small-models
+    statement: >
+      I want language models that are useful on an ordinary laptop, with nothing sent to a
+      server. Tell me what is lost by making a model smaller.
+    keywords: [quantization, quantized, on-device, laptop, local inference, small language model]
+    weight: 0.8
+
+# Where --live looks. arXiv categories: https://arxiv.org/category_taxonomy
+arxiv_categories: [cs.SD, eess.AS]
+hackernews_queries: ["birdsong", "local llm"]
+hackernews_min_points: 10

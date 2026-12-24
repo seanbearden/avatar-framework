@@ -264,20 +264,21 @@ class PaperReader:
 
     def read(self, paper_id: str) -> tuple[str, str]:
         """(text, kind): kind is "paper_html", "paper_pdf", or "" when nothing usable came back.
-        With no text, kind is "paper_unreachable" when arXiv did not answer for either form
+        With no text, kind is "paper_unreachable" when arXiv did not answer for one of the forms
         (no connection, or a "try later" status), which is not the paper's fault and may be
-        different tomorrow."""
-        down = 0
+        different tomorrow. One is enough: many papers have no HTML form, so a PDF that did not
+        answer is all there was to read."""
+        down = False
         resp = self._get(HTML_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200:
             text = select(html_sections(resp.text))
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_html"
-        down += int(resp is None or resp.status_code in TRY_LATER)
+        down = resp is None or resp.status_code in TRY_LATER
         resp = self._get(PDF_URL.format(arxiv_id=paper_id))
         if resp is not None and resp.status_code == 200 and len(resp.content) <= MAX_PDF_BYTES:
             text = cut_plain(pdf_text(resp.content))
             if len(text) >= MIN_USEFUL_CHARS:
                 return text, "paper_pdf"
-        down += int(resp is None or resp.status_code in TRY_LATER)
-        return "", "paper_unreachable" if down == 2 else ""
+        down = down or resp is None or resp.status_code in TRY_LATER
+        return "", "paper_unreachable" if down else ""

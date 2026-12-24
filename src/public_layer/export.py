@@ -13,7 +13,9 @@ import ast
 import fnmatch
 import json
 import os
+import re
 import shutil
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +40,16 @@ class Destination(BaseModel):
     author_email: str
 
 
+class Package(BaseModel):
+    """What the public copy's pyproject.toml asks for, as distribution names. Their versions are
+    read from the private pyproject.toml, so the two cannot drift apart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dependencies: list[str] = []
+    extras: dict[str, list[str]] = {}
+
+
 class LayerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -46,6 +58,11 @@ class LayerConfig(BaseModel):
     include: list[str]
     exclude: list[str] = []
     required: list[str] = []
+    # A directory whose files are written for the public copy (its README, guide, example and
+    # their tests). They land at the root of the copy exactly as they are: nothing is rewritten
+    # and nothing is left out, so anything private in one blocks the whole copy.
+    overlay: str = ""
+    package: Package = Package()
     rewrites: dict[str, str] = {}
     terms: list[str] = []
     harvest: list[str] = []
@@ -117,6 +134,18 @@ def rewrite(text: str, rewrites: dict[str, str]) -> str:
     return text
 
 
+def rewritten_terms(terms: set[str], rewrites: dict[str, str]) -> set[str]:
+    """Private terms that hold a name, as the rewrites leave them: files are checked after the
+    rewrites, where the term as written can no longer turn up. A term that is only a name is
+    skipped, since what it becomes stands all over the public copy."""
+    return {
+        rewrite(t, rewrites)
+        for t in terms
+        if rewrite(t, rewrites) != t
+        and re.search(r"[^\W_]{3}", rewrite(t, dict.fromkeys(rewrites, " ")))
+    }
+
+
 def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None) -> Checker:
     sources = sorted(
         {
@@ -128,7 +157,8 @@ def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None)
             and not _match(p.relative_to(root).as_posix(), cfg.harvest_skip)
         }
     )
-    terms = set(cfg.terms) | harvest_config(sources) | harvest_env(cfg.term_env, env)
+    private = harvest_config(sources) | harvest_env(cfg.term_env, env)
+    terms = set(cfg.terms) | private | rewritten_terms(private, cfg.rewrites)
     mode = gitleaks_mode(cfg, env)
     return Checker(terms, allow=cfg.allow, second=lambda tree: gitleaks.scan(tree, mode))
 
@@ -258,11 +288,12 @@ PYPROJECT = """[project]
 name = "{name}"
 version = "0.1.0"
 description = "Generic framework of an autonomous research avatar (generated copy)."
+readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27", "pydantic>=2.6", "pyyaml>=6.0", "langgraph>=1.3,<2"]
+dependencies = {dependencies}
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.13.3"]
+{extras}
 
 [build-system]
 requires = ["setuptools>=68.0"]
@@ -273,24 +304,111 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "UP"]
+ignore = ["E501"]
 """
 
+GITIGNORE = "__pycache__/\n*.pyc\n.venv/\n*.egg-info/\n.pytest_cache/\n.env\n*.sqlite\n"
 
-def generated(cfg: LayerConfig, kept: list[str], year: int) -> dict[str, str]:
+
+def _dist(requirement: str) -> str:
+    """The distribution a requirement names: "moto[s3]>=5.1" is "moto"."""
+    return re.split(r"[\s\[<>=!~;@]", requirement.strip(), maxsplit=1)[0].lower()
+
+
+def requirements(root: Path, package: Package) -> tuple[list[str], dict[str, list[str]]]:
+    """The public copy's dependencies and extras, with the versions the private repository uses.
+    A name the private pyproject.toml does not have is an error, not a guess."""
+    if not package.dependencies and not package.extras:
+        return [], {}
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    lists = [project.get("dependencies", []), *project.get("optional-dependencies", {}).values()]
+    known = {_dist(r): r for reqs in lists for r in reqs}
+    named = {n for names in (package.dependencies, *package.extras.values()) for n in names}
+    if unknown := sorted(n for n in named if n.lower() not in known):
+        raise ValueError(f"package: not in the private pyproject.toml: {', '.join(unknown)}")
+    return (
+        [known[n.lower()] for n in package.dependencies],
+        {extra: [known[n.lower()] for n in names] for extra, names in package.extras.items()},
+    )
+
+
+def _first_sentence(text: str) -> str:
+    """The first sentence of a file's docstring, on one line, safe inside a table."""
+    try:
+        doc = ast.get_docstring(ast.parse(text)) or ""
+    except SyntaxError:
+        return ""
+    para = " ".join(doc.split("\n\n", 1)[0].split())
+    return re.split(r"(?<=[.!?])\s", para, maxsplit=1)[0].replace("|", "\\|")
+
+
+def module_list(files: dict[str, str]) -> str:
+    """docs/modules.md: every published module and what it says it is. `files` is path -> text,
+    as published."""
+    by_package: dict[str, list[str]] = {}
+    for rel, text in sorted(files.items()):
+        if not rel.startswith("src/") or not rel.endswith(".py"):
+            continue
+        what = _first_sentence(text)
+        if what:
+            by_package.setdefault(rel.split("/")[1], []).append(
+                f"| [`{rel[4:]}`](../{rel}) | {what} |"
+            )
+    parts = [
+        "# Every module",
+        "Generated from the first sentence of each file. Files named there that you cannot find "
+        "(`docs/...`, `config/...`) stayed in the private repository.",
+    ]
+    for package, rows in by_package.items():
+        parts.append(f"## {package}\n\n| File | What it is |\n|---|---|\n" + "\n".join(rows))
+    return "\n\n".join(parts) + "\n"
+
+
+def generated(cfg: LayerConfig, files: dict[str, str], year: int, root: Path) -> dict[str, str]:
     name = cfg.destination.repo.split("/")[1]
-    tops = sorted({"/".join(p.split("/")[:2]) for p in kept})
-    files = {
+    tops = sorted({"/".join(p.split("/")[:2]) for p in files})
+    dependencies, extras = requirements(root, cfg.package)
+    out = {
         "README.md": README.format(
             name=name,
             description=" ".join(cfg.destination.description.split()),
             layout="\n".join(f"- `{t}`" for t in tops),
         ),
-        "pyproject.toml": PYPROJECT.format(name=name),
-        ".gitignore": "__pycache__/\n*.pyc\n.venv/\n*.egg-info/\n",
+        "pyproject.toml": PYPROJECT.format(
+            name=name,
+            dependencies=json.dumps(dependencies),
+            extras="\n".join(f"{k} = {json.dumps(v)}" for k, v in extras.items()),
+        ),
+        ".gitignore": GITIGNORE,
+        "docs/modules.md": module_list(files),
     }
     if cfg.destination.license == "MIT":
-        files["LICENSE"] = MIT.format(year=year)
-    return files
+        out["LICENSE"] = MIT.format(year=year)
+    return out
+
+
+def overlay_files(root: Path, cfg: LayerConfig) -> dict[str, Path]:
+    """Path in the public copy -> the file written for it."""
+    if not cfg.overlay:
+        return {}
+    base = root / cfg.overlay
+    if not base.is_dir():
+        raise ValueError(f"overlay: no directory {cfg.overlay}")
+    return {
+        p.relative_to(base).as_posix(): p
+        for p in walk(base)
+        if "__pycache__" not in p.parts and not p.name.endswith(".pyc")
+    }
 
 
 # ---- build -----------------------------------------------------------------------------------
@@ -331,13 +449,20 @@ def build(
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    for rel, text in texts.items():
-        dest = out / rewrite(rel, cfg.rewrites)
+    report.kept = sorted(texts)
+    published = {rewrite(rel, cfg.rewrites): text for rel, text in texts.items()}
+    for name, text in (published | generated(cfg, published, year, root)).items():
+        dest = out / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
-    report.kept = sorted(texts)
-    for name, text in generated(cfg, report.kept, year).items():
-        (out / name).write_text(text, encoding="utf-8")
+    # Last, so that a README written for the copy replaces the generated one. Links are copied
+    # as links, which the gate then refuses.
+    for name, path in overlay_files(root, cfg).items():
+        if name in published:
+            raise ValueError(f"overlay: {name} would replace a published file")
+        dest = out / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest, follow_symlinks=False)
 
     report.gate = checker.scan_tree(out)
     report.missing_required = [p for p in cfg.required if p not in texts]

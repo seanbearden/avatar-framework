@@ -30,6 +30,7 @@ from collections.abc import Iterable
 INVISIBLE = re.compile(
     "[\U000e0000-\U000e007f\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069]"
 )
+_APOSTROPHE = re.compile("[\u2018\u2019\u02bc]")
 TAG_BLOCK = re.compile("[\U000e0000-\U000e007f]")
 
 # The names our prompts use as fences, plus the roles a chat transcript uses.
@@ -74,7 +75,10 @@ def clean(text: str, tags: Iterable[str] | None = None) -> str:
     `tags` narrows which tags count: code shown to the workshop keeps its own `<title>` and
     `<text>` elements and loses only `<untrusted>`, the fence it sits in."""
     pattern = _ALL if tags is None else _tag_pattern(tags)
-    return pattern.sub("", INVISIBLE.sub("", text or ""))
+    text = INVISIBLE.sub("", text or "")
+    while (shorter := pattern.sub("", text)) != text:  # taking one out can leave another
+        text = shorter
+    return text
 
 
 def signals(text: str) -> list[str]:
@@ -99,8 +103,9 @@ def reveal(text: str) -> str:
 
 def normalize(text: str) -> str:
     """What a reader sees: compatibility forms folded (fullwidth digits are digits) and
-    invisible characters gone. Guards match on this, so "6\u200b1\u200b9" is still a number."""
-    return INVISIBLE.sub("", unicodedata.normalize("NFKC", text or ""))
+    invisible characters gone, curly apostrophes straight (phones and models type them). Guards
+    match on this, so "6\u200b1\u200b9" is still a number and "don\u2019t" is still "don't"."""
+    return _APOSTROPHE.sub("'", INVISIBLE.sub("", unicodedata.normalize("NFKC", text or "")))
 
 
 def has_invisible(text: str) -> bool:

@@ -15,7 +15,7 @@ CREATE TABLE bond_partners (
     invited_at TEXT,
     agreed_at TEXT,             -- the agent's own consent
     owner_at TEXT,              -- its human's consent
-    owner_at TEXT,               -- the owner's tap
+    approved_at TEXT,               -- the owner's tap
     started_at TEXT,            -- day 0
     named_at TEXT,
     wedded_at TEXT,

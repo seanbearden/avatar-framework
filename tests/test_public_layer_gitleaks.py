@@ -142,6 +142,7 @@ def test_the_environment_only_tightens_the_mode(configured: str, env: str, mode:
     assert export.gitleaks_mode(_cfg(configured), {"PUBLIC_LAYER_GITLEAKS": env}) == mode
 
 
+@pytest.mark.skipif(not WORKFLOW.exists(), reason="reads a workflow, which is private")
 def test_the_workflow_requires_gitleaks_wherever_it_builds_or_publishes() -> None:
     wf = yaml.safe_load(WORKFLOW.read_text())
     for name in ("check", "publish"):

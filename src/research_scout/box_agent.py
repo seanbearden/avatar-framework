@@ -12,7 +12,7 @@ gives is checked here against the formula before it is reported. The limits belo
 file's own: a job outside them is refused whatever the server says.
 
 A box with a night (docs/box.md, "A box that works at night") runs several jobs at once
-between its hours, then writes the time it wants to wake to sleep-until. A root helper that
+between its hours, and any test the owner asked for at any hour, then writes the time it wants to wake to sleep-until. A root helper that
 install.sh put there, with limits of its own, sets the clock alarm and switches the box off.
 This file has no power over the machine itself.
 
@@ -51,7 +51,9 @@ IDLE_SECONDS = 600
 USER_AGENT = "avatar-box-agent"
 STATE = "state.json"
 SLEEP_FILE = "sleep-until"  # read and removed by the root helper (box.py, SLEEP)
-AWAKE_SECONDS = 1800  # after a start, by day too, it stays up this long so it can be reached
+AWAKE_SECONDS = 1800  # after someone starts it, it stays up this long so it can be reached
+LOOK_SECONDS = 90  # after its own clock alarm started it, only long enough to look for work
+SOONEST_WAKE = 900  # the root helper refuses a wake time under 600 s away
 OVERRUN_S = 30.0  # how long past its limit a solve is given before it is stopped
 
 # This file's own limits. The server's are the same or tighter (box.py; a test keeps them in
@@ -281,7 +283,13 @@ def check_night(raw: Any) -> dict[str, Any] | None:
         raise ValueError(f"night hours {hours}")
     if not 1 <= workers <= MAX_WORKERS:
         raise ValueError(f"workers {workers}")
-    return {"start": start, "hours": hours, "workers": workers, "zone": str(raw["zone"])}
+    look = None if raw.get("look_at") is None else int(raw["look_at"])
+    if look is not None and not 0 <= look <= 59:
+        raise ValueError(f"look_at {look}")
+    return {
+        "start": start, "hours": hours, "workers": workers, "zone": str(raw["zone"]),
+        "look_at": look,
+    }  # fmt: skip
 
 
 def night_at(night: dict[str, Any], now: float) -> tuple[float | None, float]:
@@ -298,6 +306,18 @@ def night_at(night: dict[str, Any], now: float) -> tuple[float | None, float]:
     ]
     ends = [t + night["hours"] * 3600 for t in starts if t <= now < t + night["hours"] * 3600]
     return (max(ends) if ends else None), min(t for t in starts if t > now)
+
+
+def next_wake(night: dict[str, Any], now: float) -> float:
+    """The next night, or sooner the next time by day it looks for a test: once an hour, at
+    the minute `look_at`."""
+    start = night_at(night, now)[1]
+    if night.get("look_at") is None:
+        return start
+    hour = now - now % 3600 + night["look_at"] * 60
+    looks = (hour + 3600 * k for k in range(26))
+    by_day = (t for t in looks if t >= now + SOONEST_WAKE and night_at(night, t)[0] is None)
+    return min(start, next(by_day, start))
 
 
 def longest_s(job: Any) -> float:
@@ -340,20 +360,23 @@ def work(
     workers: int = 1,
     until: float | None = None,
     listed: dict[str, Any] | None = None,
+    slot: str = "",
 ) -> int:
     """Run the jobs of the current batch not yet done, `workers` at a time, and post each
     result as it finishes. Returns how many ran. With `until`, a job starts only when it
     would end by then at its very longest, so no job is cut off and none is dropped for
-    being slow: which formulas get run never depends on how hard they turn out to be."""
+    being slow: which formulas get run never depends on how hard they turn out to be.
+    `slot` keeps what is done of a second list apart from the nightly batch."""
     listed = listed if listed is not None else fetch(cfg)
     batch, jobs = str(listed.get("batch", "")), listed.get("jobs", [])
     state = load_state()
-    if state.get("batch") != batch:
-        state |= {"batch": batch, "done": []}
+    here = state.setdefault(slot, {}) if slot else state
+    if here.get("batch") != batch:
+        here |= {"batch": batch, "done": []}
     todo = [
         (str(job["id"]), job)
         for job in (jobs if isinstance(jobs, list) else [])
-        if isinstance(job, dict) and job.get("id") and str(job["id"]) not in state["done"]
+        if isinstance(job, dict) and job.get("id") and str(job["id"]) not in here["done"]
     ][:stop_after]
     ran = 0
     running: dict[Future[dict[str, Any]], str] = {}
@@ -377,7 +400,7 @@ def work(
                 except Exception as exc:  # noqa: BLE001 - let the others finish, then say so
                     failed = exc
                     continue
-                state["done"].append(jid)
+                here["done"].append(jid)
                 save_state(state)
                 ran += 1
     if failed is not None:
@@ -393,10 +416,14 @@ def _uptime() -> float:
 
 
 def ask_to_sleep(wake: float) -> bool:
-    """Leave the wake time for the root helper. Not in the first half hour after a start, so
-    a box someone switched on by hand stays up long enough to reach."""
-    if _uptime() < AWAKE_SECONDS:
+    """Leave the wake time for the root helper. Not in the first half hour after someone
+    switched the box on, so it stays up long enough to reach. A start at the time this file
+    last asked for was the clock alarm, and needs no such wait."""
+    state, up = load_state(), _uptime()
+    by_alarm = abs(time.time() - up - float(state.get("wake", 0))) < 300
+    if up < (LOOK_SECONDS if by_alarm else AWAKE_SECONDS):
         return False
+    save_state(state | {"wake": int(wake)})
     tmp = HOME / f".{SLEEP_FILE}.new"
     tmp.write_text(f"{int(wake)}\n", encoding="ascii")
     tmp.replace(HOME / SLEEP_FILE)
@@ -404,9 +431,10 @@ def ask_to_sleep(wake: float) -> bool:
 
 
 def night_turn(cfg: dict[str, Any], *, clock: Callable[[], float] = time.time) -> int | None:
-    """One turn of a box that works at night; None when this box has no night. By night it
-    runs what fits, by day nothing, except one job right after setup so the avatar can say
-    the box works. With nothing left to run it asks to be switched off until the next night."""
+    """One turn of a box that works at night; None when this box has no night. Tests that
+    were asked for run at any hour, all cores. Then by night it runs what fits of the batch, by
+    day nothing, except one job right after setup so the avatar can say the box works. With
+    nothing left to run it asks to be switched off until it next has to look."""
     state = load_state()
     listed: dict[str, Any] | None = None
     try:
@@ -422,20 +450,24 @@ def night_turn(cfg: dict[str, Any], *, clock: Callable[[], float] = time.time) -
         return None if listed is not None else 0
     end, _ = night_at(night, clock())
     ran = 0
+    cores = min(night["workers"], os.cpu_count() or 1)
     try:
-        if listed is not None and not state.get("proved"):
+        if listed is not None and isinstance(listed.get("tests"), dict):
+            ran = work(cfg, workers=cores, listed=listed["tests"], slot="tests")
+        if ran:
+            pass  # look again before anything else: there may be another test
+        elif listed is not None and not state.get("proved"):
             ran = work(cfg, stop_after=1, listed=listed)
             if ran:
                 save_state(load_state() | {"proved": True})
         elif listed is not None and end is not None:
-            cores = min(night["workers"], os.cpu_count() or 1)
             ran = work(cfg, workers=cores, until=end, listed=listed)
     except Exception:
         if end is None:  # a day it cannot report in is not a reason to stay on
-            ask_to_sleep(night_at(night, clock())[1])
+            ask_to_sleep(next_wake(night, clock()))
         raise
     if not ran and (listed is not None or end is None):
-        ask_to_sleep(night_at(night, clock())[1])
+        ask_to_sleep(next_wake(night, clock()))
     return ran
 
 
@@ -458,7 +490,10 @@ def main() -> int:
             print(f"work: {type(exc).__name__}: {exc}", file=sys.stderr)
             ran = 0
         if not ran:
-            time.sleep(IDLE_SECONDS)
+            # a box that woke only to look is off again within a couple of minutes
+            time.sleep(
+                max(5.0, LOOK_SECONDS - _uptime()) if _uptime() < LOOK_SECONDS else IDLE_SECONDS
+            )
 
 
 if __name__ == "__main__":

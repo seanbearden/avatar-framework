@@ -183,6 +183,12 @@ def test_the_responses_format_names_its_model_inside(
     assert ask("/embeddings")[0] == 400
 
 
+def test_xais_price_is_read_in_its_own_unit(ask: Any, gateway: Gateway, tmp_path: Path) -> None:
+    gateway.body = {"model": GROK, "usage": {"cost_in_usd_ticks": 5_000_000_000}}
+    ask()
+    assert json.loads((tmp_path / "log").read_text())["usd"] == 0.5
+
+
 def test_a_gateway_error_is_passed_on_and_is_nobodys_answer(
     ask: Any, gateway: Gateway, tmp_path: Path
 ) -> None:

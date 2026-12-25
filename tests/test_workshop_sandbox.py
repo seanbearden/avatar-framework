@@ -6,6 +6,7 @@ pytest and the commands given to `_run` really run, on this machine's own interp
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import signal
@@ -335,8 +336,9 @@ def lingering(tmp_path: Path) -> Iterator[Callable[..., str]]:
         )
 
     yield code
-    if note.exists() and alive(int(note.read_text())):
-        os.kill(int(note.read_text()), signal.SIGKILL)
+    if note.exists():
+        with contextlib.suppress(ProcessLookupError):  # it may be gone already
+            os.kill(int(note.read_text()), signal.SIGKILL)
 
 
 def test_a_hung_command_with_a_child_still_returns(

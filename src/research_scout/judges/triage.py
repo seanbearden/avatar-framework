@@ -106,7 +106,7 @@ def build_prompt(item: Item, interests: InterestModel) -> str:
     # The item cannot close its own fence or hide words in invisible characters (fence.py).
     # Unchanged text gives the same prompt, so earlier scores stay comparable.
     text = item.abstract[:6000]
-    if start := str(item.extra.get("readme") or ""):  # popular repositories (sources/github.py)
+    if start := str(item.extra.get("readme") or ""):  # sources/github.py, huggingface.py
         text += f"\n\nStart of the README: {start[:1500]}"
     return (
         f"the owner's problems:\n{problems}\n\n"

@@ -109,7 +109,7 @@ def build_graph(
         since = {src.name: since_for(library, src.name, now, lookback) for src in sources}
         for src in sources:
             if hasattr(src, "known"):  # it leaves out what the library already has
-                src.known = library.known_repos()
+                src.known = library.known_repos(src.name)
         with ThreadPoolExecutor(max(1, len(sources))) as pool:
             answers = list((pool.map if fetch_together else map)(read, sources))
         for src, items in zip(sources, answers, strict=True):
@@ -256,6 +256,8 @@ FAILURES_BEFORE_LAST = 2
 
 # The share of a run's triage places kept for popular repositories, when there are that many.
 POPULAR_TRIAGE_SHARE = 0.2
+# The same for what Hugging Face picked out (sources/huggingface.py).
+PICKED_TRIAGE_SHARE = 0.15
 
 
 def select_for_triage(
@@ -263,7 +265,7 @@ def select_for_triage(
 ) -> list[tuple[Item, bool]]:
     """Pick which unjudged items the paid judge sees this run: (item, picked_at_random).
 
-    Links from other agents and popular repositories have places of their own, up to a limit
+    Links from other agents, popular repositories and Hugging Face picks have places of their own, up to a limit
     each. Most of the other slots go to the best keyword scores (spend where the free signal
     points). A fixed share goes to items drawn uniformly from the rest, because a judge that
     only ever sees the keyword judge's favourites can never show what the keyword judge misses.
@@ -293,8 +295,14 @@ def select_for_triage(
     found_popular = library.popular_ids()
     popular = [i for i in pool if i.id in found_popular and i.id not in taken]
     popular = popular[: round(judge.max_items * POPULAR_TRIAGE_SHARE)]
-    first = peers + popular
     taken |= {i.id for i in popular}
+    # So does what Hugging Face picked out: a paper people there voted for is one of hundreds
+    # on keywords, and most of those are never read.
+    found_picked = library.picked_ids()
+    picked = [i for i in pool if i.id in found_picked and i.id not in taken]
+    picked = picked[: round(judge.max_items * PICKED_TRIAGE_SHARE)]
+    first = peers + popular + picked
+    taken |= {i.id for i in picked}
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(first)
     prior = library.scores("keyword")

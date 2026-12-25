@@ -188,6 +188,10 @@ class Library:
         now = _now()
         prev = self.db.execute("SELECT content_hash FROM items WHERE id=?", (item.id,)).fetchone()
         is_new = prev is None
+        if prev is not None and item.id.startswith("arxiv:") and item.source != "arxiv":
+            # Another source pointing at a paper the library has. The paper stays as it is: two
+            # sources wording one abstract differently would make it changed, and paid for, daily.
+            h = prev["content_hash"]
         changed = (not is_new) and prev["content_hash"] != h
         row = (
             item.source,
@@ -239,12 +243,13 @@ class Library:
         row = self.db.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
         return self._item(row) if row else None
 
-    def known_repos(self) -> dict[str, tuple[int | None, str]]:
-        """Every repository the library has: its stars when it was last read, and the `again`
+    def known_repos(self, source: str = "github") -> dict[str, tuple[int | None, str]]:
+        """Every repository the library has from a source: its stars when it was last read, and the `again`
         mark of a repository that came back (sources/github.py), "" for the others."""
         rows = self.db.execute(
             "SELECT id, json_extract(extra, '$.stars') AS stars, "
-            "json_extract(extra, '$.again') AS again FROM items WHERE source='github'"
+            "json_extract(extra, '$.again') AS again FROM items WHERE source=?",
+            (source,),
         )
         return {r["id"]: (r["stars"], r["again"] or "") for r in rows}
 
@@ -255,6 +260,12 @@ class Library:
             "AND json_extract(extra, '$.found_by')='popular'"
         )
         return frozenset(r["id"] for r in rows)
+
+    def picked_ids(self) -> frozenset[str]:
+        """What Hugging Face brought or picked out (sources/huggingface.py), papers the arXiv
+        source had already brought included: those have a sighting from both."""
+        rows = self.db.execute("SELECT DISTINCT item_id FROM sightings WHERE source='huggingface'")
+        return frozenset(r["item_id"] for r in rows)
 
     def items(self, *, since: datetime | None = None, source: str | None = None) -> Iterator[Item]:
         sql, args = "SELECT * FROM items WHERE 1=1", []

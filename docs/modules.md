@@ -111,6 +111,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/feeds.py`](../src/research_scout/sources/feeds.py) | Feed source: RSS 2.0 and Atom feeds named in the interest model. |
 | [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found three ways. |
 | [`research_scout/sources/hackernews.py`](../src/research_scout/sources/hackernews.py) | Hacker News source: where new tools are shown before they are mainstream. |
+| [`research_scout/sources/huggingface.py`](../src/research_scout/sources/huggingface.py) | Hugging Face source: what its community picked out, made or wrote, read from its public Hub API. |
 | [`research_scout/stopbutton.py`](../src/research_scout/stopbutton.py) | The stop button on the owner's desk, and /stop on Telegram: the whole avatar stops (docs/stopbutton.md). |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |

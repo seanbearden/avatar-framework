@@ -2,6 +2,8 @@
 
     a repository, or a post that links straight to one   its README
     an arXiv paper, or a post that links to one          its full text, cut down (papers.py)
+    a Hugging Face model, dataset or Space               its card
+    a Hugging Face blog post                             the post
     a link another agent sent (source "peers")           the linked page itself, opened safely
     anything else                                        nothing
 
@@ -176,9 +178,50 @@ README_START_CHARS = 1_500
 def readme_start(full_name: str, http: httpx.Client) -> str:
     """The first words of a repository's README, without badges and markup: what an abstract is
     to a paper. "" when there is none or it could not be read."""
-    text = _page_text(str(_readme(full_name, http))[: 8 * README_START_CHARS])
+    return plain_start(str(_readme(full_name, http)))
+
+
+def plain_start(markdown: str) -> str:
+    text = _page_text(markdown[: 8 * README_START_CHARS])
     text = _MD_LINK.sub(r"\1", _MD_IMAGE.sub("", text))
     return " ".join(text.split())[:README_START_CHARS]
+
+
+HF = "hf:"
+HF_POST = "hf:posts/"
+_FRONT_MATTER = re.compile(r"\A---\r?\n.*?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+_POST_BODY = '<div class="blog-content'
+
+
+def hf_card(item: Item, http: httpx.Client) -> Evidence:
+    """The card (README) of a Hugging Face model, dataset or Space, without its settings."""
+    try:
+        resp = http.get(f"{item.url}/resolve/main/README.md", follow_redirects=True)
+    except httpx.HTTPError:
+        return Evidence("", "readme_unreachable")
+    if resp.status_code == 404:
+        return Evidence("", "no_readme")
+    if resp.status_code != 200:
+        return Evidence("", "readme_unreachable")
+    if resp.headers.get("content-type", "").startswith(("text/html", "application/json")):
+        return Evidence("", "readme_unreachable")
+    text = _FRONT_MATTER.sub("", resp.text).strip()
+    return Evidence(text[:README_CHARS], "readme") if text else Evidence("", "no_readme")
+
+
+def hf_post(item: Item, http: httpx.Client) -> Evidence:
+    """The words of a post on the Hugging Face blog, without the site around them."""
+    try:
+        resp = http.get(item.url, follow_redirects=True)
+    except httpx.HTTPError:
+        return Evidence("", "page_unreachable")
+    start = resp.text.find(_POST_BODY) if resp.status_code == 200 else -1
+    if start < 0:
+        return Evidence("", "page_unreachable")
+    # Buttons, the title, the authors and the contents come before the first paragraph.
+    first = resp.text.find("<p>", start)
+    text = _page_text(resp.text[first if first >= 0 else start :])
+    return Evidence(text[:PAGE_CHARS], "page") if text else Evidence("", "page_unreachable")
 
 
 def _private(about: httpx.Response) -> bool:
@@ -378,6 +421,10 @@ class DetailFetcher:
         is_repo = _repo(item) is not None
         if item.source == PEERS and not is_repo and arxiv_id(item) is None:
             return read_page(item.url, self._client(), self._resolver) if self.pages else NONE
+        if item.id.startswith(HF_POST):
+            return hf_post(item, self._client()) if self.pages else NONE
+        if item.id.startswith(HF):
+            return hf_card(item, self._client()) if self.readmes else NONE
         if (is_repo and not self.readmes) or (not is_repo and not self.papers):
             return NONE
         if not is_repo and arxiv_id(item) is None:

@@ -95,6 +95,20 @@ class GithubPopular(BaseModel):
         return v
 
 
+class HuggingFace(BaseModel):
+    """What is read on Hugging Face (sources/huggingface.py): the papers its members put forward
+    each day, the models, datasets and Spaces that are taking off, and its blog."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_upvotes: int = Field(default=25, ge=1, description="Votes a daily paper needs")
+    days: int = Field(default=120, ge=1, le=730, description="Oldest model, dataset or Space")
+    min_likes: int = Field(default=100, ge=1, description="Likes one on a trending list needs")
+    model_tags: dict[str, int] = Field(default_factory=dict, description="Tag: likes needed")
+    # At most this many models, datasets and Spaces the library has not seen are taken each run.
+    per_run: int = Field(default=10, ge=1, le=100)
+
+
 class InterestModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -111,6 +125,7 @@ class InterestModel(BaseModel):
     github_rising_days: int = Field(default=0, ge=0, le=730)
     github_rising_min_stars: int = Field(default=50, ge=1)
     github_popular: GithubPopular | None = None  # off unless the file asks
+    huggingface: HuggingFace | None = None  # off unless the file asks
     hackernews_queries: list[str] = Field(default_factory=list)
     hackernews_show_hn: bool = Field(default=False, description="Also read every Show HN post")
     hackernews_min_points: int = Field(default=20, ge=0)

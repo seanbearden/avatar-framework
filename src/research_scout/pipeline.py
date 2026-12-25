@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict
 
@@ -85,6 +86,7 @@ def build_graph(
     triage: TriageJudge | None = None,
     vet: VetJudge | None = None,
     time_left: Callable[[], float | None] | None = None,
+    fetch_together: bool = False,
 ) -> Any:
     now = now or datetime.now(UTC)
     if vet is not None and triage is None:
@@ -96,13 +98,23 @@ def build_graph(
         newest: dict[str, str] = {}
         counts: dict[str, dict[str, int]] = {}
         notes: dict[str, str] = {}  # read, but imperfectly: reported, and the run is still ok
-        for src in sources:
+
+        def read(src: Source) -> list[Item] | Exception:
             try:
-                if hasattr(src, "known"):  # it leaves out what the library already has
-                    src.known = library.known_repos()
-                items = src.fetch(since_for(library, src.name, now, lookback), interests)
+                return src.fetch(since[src.name], interests)
             except Exception as exc:  # noqa: BLE001 - isolate any source failure
-                errors[src.name] = f"{type(exc).__name__}: {exc}"
+                return exc
+
+        # The library is read here and not in `read`: its connection belongs to this thread.
+        since = {src.name: since_for(library, src.name, now, lookback) for src in sources}
+        for src in sources:
+            if hasattr(src, "known"):  # it leaves out what the library already has
+                src.known = library.known_repos()
+        with ThreadPoolExecutor(max(1, len(sources))) as pool:
+            answers = list((pool.map if fetch_together else map)(read, sources))
+        for src, items in zip(sources, answers, strict=True):
+            if isinstance(items, Exception):
+                errors[src.name] = f"{type(items).__name__}: {items}"
                 continue
             counts[src.name] = {"fetched": len(items), "new": 0, "changed": 0}
             # A source made of several feeds reports the ones that failed without losing the
@@ -491,9 +503,12 @@ def run_scout(
     triage: TriageJudge | None = None,
     vet: VetJudge | None = None,
     time_left: Callable[[], float | None] | None = None,
+    fetch_together: bool = False,
 ) -> dict[str, Any]:
     """One scout run. `time_left` tells the optional last steps (the held pile, the earned
-    looks) how many seconds the calling job can still spare; None means no limit."""
+    looks) how many seconds the calling job can still spare; None means no limit.
+    `fetch_together` reads the sources side by side, each in a thread of its own; only for
+    sources that do not use the library themselves."""
     config = {
         "sources": {s.name: s.version for s in sources},
         "judges": {j.name: j.version for j in judges},
@@ -519,6 +534,7 @@ def run_scout(
             triage=triage,
             vet=vet,
             time_left=time_left,
+            fetch_together=fetch_together,
         )
         state: ScoutState = graph.invoke({})
     except Exception as exc:

@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from .details import USER_AGENT, _repo
+from .details import USER_AGENT, _repo, github_auth
 from .models import Item
 from .papers import arxiv_id
 
@@ -49,6 +49,8 @@ def _get(http: httpx.Client, url: str, params: dict[str, str] | None = None) -> 
     key = os.environ.get("OPENALEX_API_KEY", "")
     if key and url.startswith(OPENALEX):
         headers["Authorization"] = f"Bearer {key}"
+    if url.startswith("https://api.github.com/"):
+        headers |= github_auth()
     try:
         resp = http.get(url, params=params, headers=headers)
     except httpx.HTTPError:

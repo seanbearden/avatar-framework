@@ -28,21 +28,37 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-@pytest.fixture
-def quickstart() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("quickstart", ROOT / "examples/quickstart.py")
+def load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"examples/{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+@pytest.fixture
+def quickstart() -> ModuleType:
+    return load("quickstart")
+
+
+def shown(example: str) -> str:
+    """The output the README gives for an example."""
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    found = re.search(rf"<!-- output of {re.escape(example)};.*?```text\n(.*?)```", text, re.S)
+    assert found
+    return found.group(1).strip()
+
+
 def test_the_readme_shows_what_the_example_prints(
     quickstart: ModuleType, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert quickstart.main([]) == 0
-    shown = re.search(r"```text\n(.*?)```", (ROOT / "README.md").read_text(encoding="utf-8"), re.S)
-    assert shown and shown.group(1).strip() == capsys.readouterr().out.strip()
+    assert quickstart.main() == 0
+    assert shown("examples/quickstart.py") == capsys.readouterr().out.strip()
+
+
+def test_the_readme_shows_what_the_guarded_agent_prints(capsys: pytest.CaptureFixture[str]) -> None:
+    assert load("guarded_agent").main() == 0
+    assert shown("examples/guarded_agent.py") == capsys.readouterr().out.strip()
 
 
 def test_the_library_is_kept_and_a_second_run_adds_nothing(
@@ -50,34 +66,13 @@ def test_the_library_is_kept_and_a_second_run_adds_nothing(
 ) -> None:
     db = tmp_path / "scout.sqlite"
     for _ in range(2):
-        quickstart.main(["--db", str(db)])
+        quickstart.main(str(db))
     library = Library(db)
     stats = library.stats()
     assert stats["items"] == 5 and stats["runs"] == 2
     assert (
         library.db.execute("SELECT COUNT(*) FROM judgements WHERE judge='vet'").fetchone()[0] == 2
     )
-
-
-def test_live_without_a_network_reports_each_source_and_still_ends(
-    quickstart: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr("time.sleep", lambda _: None)
-    monkeypatch.setattr(quickstart, "ArxivSource", lambda: quickstart_arxiv(quickstart))
-    assert quickstart.main(["--live"]) == 0
-    out = capsys.readouterr().out
-    assert "arxiv failed, the run went on" in out and "hackernews failed" in out
-
-
-def quickstart_arxiv(quickstart: ModuleType) -> object:
-    from research_scout.sources.arxiv import ArxivSource
-
-    return ArxivSource(sleep=lambda _: None)
-
-
-def test_a_paid_model_without_live_is_an_error(quickstart: ModuleType) -> None:
-    with pytest.raises(SystemExit):
-        quickstart.main(["--model", "claude-haiku-5-5"])
 
 
 def test_the_sample_has_an_item_that_tries_to_leave_its_fence(quickstart: ModuleType) -> None:

@@ -24,6 +24,12 @@ How a tap travels:
    not seen (`sync_taps`), oldest first, so the latest tap is the rating that stands. A rating
    lands at the next run, not instantly, as with ntfy.
 
+A thumbs up or down on the card itself is the same tap as Useful or Not useful. Telegram says
+only which message got the reaction, so whoever sends a card with rating buttons notes its
+message id with its ticket (`note_message`, `ratings/cards/<message id>.json`), and
+`take_reaction` turns the thumb into a tap. Any other emoji, a reaction on a message that is not
+such a card, and a reaction taken back write nothing; a rating stands until another replaces it.
+
 What can be written this way: a rating, of one of the three kinds, of an item the avatar
 itself showed with a ticket. A tap for a ticket the library never issued is counted and
 ignored, and so is anything in `ratings/taps/` that is not shaped like a tap. A ticket can also
@@ -48,6 +54,7 @@ if TYPE_CHECKING:
 
 TICKETS = "ratings/tickets/"
 TAPS = "ratings/taps/"
+CARDS = "ratings/cards/"
 # What a ticket stands for when it is the result of something it tried, not a find.
 RESULT_PREFIX = "follow:"
 # A card stays rateable this long. The chat bucket drops `ratings/` objects a little later
@@ -64,6 +71,8 @@ TOASTS = {
     "not_useful": "Noted: not useful",
     "knew_it": "Noted: you knew it",
 }
+# Reactions that say the same as a button. "Knew it" has no emoji that plainly means it.
+REACTIONS: dict[str, str] = {"👍": "useful", "👎": "not_useful"}
 MAX_TAPS_PER_SYNC = 500
 _TICKET = re.compile(r"[0-9a-f]{16}")
 _GUESS = re.compile(r"\d{1,3}%")  # all a ticket may carry of the forecast: "41%"
@@ -130,6 +139,22 @@ def keyboard(tid: str, chosen: str | None = None) -> Keyboard:
     ]
 
 
+def note_message(chat_blobs: Blobs | None, message_id: Any, keys: Keyboard | None) -> None:
+    """Remember which ticket the card just sent carries, so that a reaction on it can be read
+    as a rating. A message without rating buttons is not noted. Never raises: the card has
+    already gone out, and without this only the reactions on it are lost."""
+    if chat_blobs is None or type(message_id) is not int:
+        return
+    buttons = (parse_callback(b.get("callback_data", "")) for row in keys or [] for b in row)
+    tid = next((found[1] for found in buttons if found), None)
+    if tid is None:
+        return
+    try:
+        chat_blobs.put(f"{CARDS}{message_id}.json", json.dumps({"ticket": tid}).encode())
+    except Exception as exc:  # noqa: BLE001
+        print(f"ratings: card not noted: {type(exc).__name__}")
+
+
 # ---- the chat service's side: one tap -----------------------------------------------------------
 
 
@@ -161,6 +186,33 @@ def take_tap(
     guess = str(ticket.get("guess", ""))
     said = f". My guess was {guess}." if _GUESS.fullmatch(guess) else ""
     return TOASTS[kind] + said, keyboard(tid, chosen=kind)
+
+
+def parse_reaction(reaction: dict[str, Any]) -> str | None:
+    """The rating that a `message_reaction` update adds, or None: another emoji, a reaction
+    taken back, or both thumbs at once."""
+
+    def kinds(key: str) -> set[str]:
+        shown = reaction.get(key)
+        return {
+            REACTIONS[str(r.get("emoji"))]
+            for r in (shown if isinstance(shown, list) else [])
+            if isinstance(r, dict) and r.get("type") == "emoji" and str(r.get("emoji")) in REACTIONS
+        }
+
+    added = kinds("new_reaction") - kinds("old_reaction")
+    return added.pop() if len(added) == 1 else None
+
+
+def take_reaction(
+    chat_blobs: Blobs, kind: str, message_id: int, *, now: datetime | None = None
+) -> str | None:
+    """the owner put a thumb on a message. What came of it, or None when it is not a rateable card."""
+    try:
+        tid = str(json.loads(chat_blobs.get(f"{CARDS}{message_id}.json") or b"")["ticket"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return take_tap(chat_blobs, kind, tid, now=now)[0] if _TICKET.fullmatch(tid) else None
 
 
 # ---- the job's side again: taps into the library ------------------------------------------------

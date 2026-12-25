@@ -48,6 +48,7 @@ class Package(BaseModel):
 
     dependencies: list[str] = []
     extras: dict[str, list[str]] = {}
+    scripts: dict[str, str] = {}  # command -> "module:function"
 
 
 class LayerConfig(BaseModel):
@@ -298,6 +299,9 @@ dependencies = {dependencies}
 [project.optional-dependencies]
 {extras}
 
+[project.scripts]
+{scripts}
+
 [build-system]
 requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
@@ -306,7 +310,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"*" = ["migrations/*.sql"]
+"*" = ["migrations/*.sql", "*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -391,6 +395,7 @@ def generated(cfg: LayerConfig, files: dict[str, str], year: int, root: Path) ->
             name=name,
             dependencies=json.dumps(dependencies),
             extras="\n".join(f"{k} = {json.dumps(v)}" for k, v in extras.items()),
+            scripts="\n".join(f"{k} = {json.dumps(v)}" for k, v in cfg.package.scripts.items()),
         ),
         ".gitignore": GITIGNORE,
         "docs/modules.md": module_list(files),

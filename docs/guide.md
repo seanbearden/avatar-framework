@@ -10,13 +10,18 @@ sources -> library -> keyword judge -> triage -> vetting -> second looks at held
            (SQLite)   free             paid      paid       paid, only on new evidence
 ```
 
-`run_scout` in [`pipeline.py`](../src/research_scout/pipeline.py) does all of it. The paid steps
-exist only when you pass a triage judge and a vetting judge.
+`run_scout` in [`pipeline.py`](../src/research_scout/pipeline.py) does all of it, as a LangGraph
+graph. The paid steps exist only when you pass a triage judge and a vetting judge.
+[`Scout`](../src/avatar_framework/scout.py) wires up the usual case; the sections below use the
+parts themselves.
 
 - A source that fails is recorded and the run goes on with the others. Its bookmark does not
   move, so the next run covers the gap.
 - No judgement is overwritten. A new judge, prompt or interests file scores everything again beside
   the old scores, which is what lets you compare them.
+- There is no LangGraph checkpointer, on purpose. Every item and judgement is saved in the
+  library as it is made, and each step asks the library what is left to do. A run that is killed
+  is finished by the next one, and nothing is paid for twice except the one call that was open.
 
 ## Your interests
 
@@ -39,7 +44,7 @@ interests = InterestModel.model_validate(
 )
 ```
 
-[`examples/interests.yaml`](../examples/interests.yaml) is the same thing as a file, with
+[`interests.yaml`](../src/avatar_framework/interests.yaml) is the same thing as a file, with
 the search terms for each source. `load_interests(path)` reads it.
 
 ## Add a source
@@ -127,11 +132,13 @@ library.add_feedback("harbour-news:1", "useful")  # or not_useful, knew_it, wron
 
 ## Use a language model
 
-`TriageJudge` and `VetJudge` take any chat model with LangChain's `with_structured_output`.
-[`examples/quickstart.py`](../examples/quickstart.py) builds both, for a real model and for the
-stand-in. A model needs a price before the ledger allows a call: Claude's are in
-[`ledger.py`](../src/research_scout/ledger.py), with the date they were read, so check them
-against the provider's current list. OpenRouter's `:free` models cost nothing and need none.
+`Scout(..., model=...)` takes a name or any LangChain chat model that can give structured output.
+`TriageJudge` and `VetJudge` take the same if you build the judges yourself. A model needs a price before the
+ledger allows a call: Claude's are in [`ledger.py`](../src/research_scout/ledger.py), with the date
+they were read, so check them against the provider's current list. OpenRouter's `:free` models cost
+nothing and need none. Any other price is yours to give.
+
+A second, dearer model for the last step is `Scout(..., vet_model=...)`.
 
 `promote.py` compares two models on the items you rated and says which one ranks them better, with the
 uncertainty of the difference. It proposes; it does not switch.
@@ -149,6 +156,14 @@ assert effective_caps(usd_per_job=1_000_000).usd_per_job == MAX_USD_PER_JOB
 ```
 
 To raise one, edit the constant, so that the change is a commit someone can see.
+
+## Guard another agent
+
+[`guards.py`](../src/avatar_framework/guards.py) has the cap, the fence and the quote check as
+LangChain middleware; [`guarded_agent.py`](../examples/guarded_agent.py) runs them. Put `SpendCap`
+last in the list, so that it sees every retry and the model a fallback chose, and set
+`max_retries=0` on the chat model, whose own retries no middleware can see. It refuses prompts with
+images, audio or files, because it cannot tell what they will cost.
 
 ## Publish your own private repository this way
 

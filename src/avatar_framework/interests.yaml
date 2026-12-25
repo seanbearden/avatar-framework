@@ -1,5 +1,4 @@
-# What the scout looks for, in plain words. Copy this file, make it yours, and run
-#   python examples/quickstart.py --live --interests my-interests.yaml
+# What the scout looks for, in plain words. Edit it, then run: avatar-scout run
 owner: "a curious person"
 
 problems:
@@ -17,7 +16,7 @@ problems:
     keywords: [quantization, quantized, on-device, laptop, local inference, small language model]
     weight: 0.8
 
-# Where --live looks. arXiv categories: https://arxiv.org/category_taxonomy
+# Where it looks. arXiv categories: https://arxiv.org/category_taxonomy
 arxiv_categories: [cs.SD, eess.AS]
 hackernews_queries: ["birdsong", "local llm"]
 hackernews_min_points: 10

@@ -125,7 +125,7 @@ class Service:
             if url in self.answers:
                 return reply(self.answers[url](body), cut=url in self.cut)
             self.posts.append((now, url, body))
-            return reply(b"", cut=url in self.cut)
+            return reply(b'{"ok": true}', cut=url in self.cut)  # as chat_serve answers
         got = self.files.get(url)
         if got is None:
             raise urllib.error.HTTPError(url, 404, "Not Found", http.client.HTTPMessage(), None)

@@ -103,6 +103,8 @@ class LiveContext:
         r = client.get(url, headers={"User-Agent": "avatar-skill (the owner's AI)"})
         if r.status_code >= 300:
             raise SkillError(f"{url}: HTTP {r.status_code}")
+        if not r.content:
+            raise SkillError(f"{url}: empty answer")
         body = r.content[:MAX_FETCH_BYTES]
         return body.decode(r.encoding or "utf-8", "replace")
 

@@ -151,7 +151,7 @@ def run_watchdog(
     try:
         hb = json.loads(raw)
         last = _iso(hb["ts"])
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         hb, last = {}, now - MAX_LOOKBACK
         problem: str | None = f"heartbeat unreadable: {type(exc).__name__}: {exc}"
     else:
@@ -160,8 +160,11 @@ def run_watchdog(
             return Result("alive", 0, {"age_hours": round((now - last).total_seconds() / 3600, 1)})
 
     # 3. Dead. Capture what would otherwise scroll out of reach, from where we last captured.
-    state = json.loads(data.read(STATE) or b"{}")
-    resume = _iso(state["captured_until"]) if "captured_until" in state else last
+    mark = data.read(STATE)
+    try:
+        resume = _iso(json.loads(mark)["captured_until"]) if mark else last
+    except (ValueError, KeyError, TypeError, AttributeError):
+        resume = last  # a damaged mark must not stop the capture
     since = max(resume - OVERLAP, now - MAX_LOOKBACK)
     captured: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
@@ -183,7 +186,8 @@ def run_watchdog(
     if captured:
         body = "\n".join(json.dumps(i, sort_keys=True) for i in captured) + "\n"
         data.write(f"lifeboat/{stamp}.jsonl", body.encode())
-    if counts and not errors:
+    # Without a readable heartbeat nothing says what to watch, so nothing counts as captured.
+    if counts and not errors and problem is None:
         data.write(STATE, json.dumps({"captured_until": now.isoformat()}).encode())
 
     detail: dict[str, Any] = {

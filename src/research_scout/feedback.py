@@ -127,6 +127,8 @@ class NtfyFeedback:
             if not raw.strip():
                 continue
             m = json.loads(raw)
+            if not isinstance(m, dict):  # a ValueError: what read_ratings survives
+                raise ValueError("ntfy answered something that is not a message")
             if m.get("event") == "message":
                 out.append((str(m["id"]), str(m.get("message", ""))))
         return out

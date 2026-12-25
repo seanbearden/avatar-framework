@@ -122,10 +122,11 @@ def learn_gateway_prices(lib: Library, client: httpx.Client, api_key: str) -> di
     the models, `priced` those with a price this code can read."""
     r = client.get(f"{base_url()}/v1/models", headers={"Authorization": f"Bearer {api_key}"})
     r.raise_for_status()
-    data = r.json().get("data")
-    models = [
-        m for m in (data if isinstance(data, list) else []) if isinstance(m, dict) and m.get("id")
-    ]
+    body = r.json()
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):  # not a list of models: keep the prices learned before
+        raise ValueError("the gateway did not answer with a list of models")
+    models = [m for m in data if isinstance(m, dict) and m.get("id")]
     priced = {str(m["id"]): pair for m in models if (pair := _pair(m)) is not None}
     counts = {"listed": len(models), "priced": len(priced)}
     factor, why = calibrate(priced)

@@ -210,9 +210,15 @@ def _readme(full_name: str, http: httpx.Client) -> Evidence:
                 return Evidence("", "no_readme")
     except httpx.HTTPError:
         return Evidence("", "readme_unreachable")
+    if resp.status_code == 200 and not resp.text.strip():
+        if resp.headers.get("content-type", "").startswith("application/json"):
+            return Evidence("", "readme_unreachable")
     if resp.status_code == 404 or (resp.status_code == 200 and not resp.text.strip()):
         return Evidence("", "no_readme")
     if resp.status_code != 200:
+        return Evidence("", "readme_unreachable")
+    kind = resp.headers.get("content-type", "")
+    if kind.startswith(("text/html", "application/json")):  # a raw README is neither
         return Evidence("", "readme_unreachable")
     return Evidence(resp.text[:README_CHARS], "readme")
 

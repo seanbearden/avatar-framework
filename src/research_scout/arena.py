@@ -123,7 +123,10 @@ def fetch_leaderboard(client: httpx.Client, *, pages: int = 6) -> dict[str, floa
             },
         )
         r.raise_for_status()
-        rows = r.json().get("rows", [])
+        body = r.json()
+        rows = body.get("rows") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("the leaderboard did not answer with rows")
         for wrapped in rows:
             row = wrapped.get("row", {})
             name, rating = normalize(str(row.get("model_name", ""))), row.get("rating")
@@ -142,7 +145,11 @@ def fetch_free_models(client: httpx.Client) -> dict[str, str]:
     r = client.get(f"{OPENROUTER}/models")
     r.raise_for_status()
     out = {}
-    for m in r.json().get("data", []):
+    body = r.json()
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        raise ValueError("OpenRouter did not answer with a list of models")
+    for m in data:
         pricing = m.get("pricing") or {}
         try:
             free = float(pricing.get("prompt", 1)) == 0 and float(pricing.get("completion", 1)) == 0

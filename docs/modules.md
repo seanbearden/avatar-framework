@@ -41,7 +41,6 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |
 | [`research_scout/car.py`](../src/research_scout/car.py) | The avatar in the owner's car (docs/car.md): a read-only look at his Tesla through the Fleet API. |
 | [`research_scout/card_sign.py`](../src/research_scout/card_sign.py) | Signed A2A Agent Cards (A2A spec section 8.4; docs/ai-security.md). |
-| [`research_scout/charts.py`](../src/research_scout/charts.py) | The chart scout (docs/charts.md): named chart patterns on daily bars, logged as paper forecasts and scored on calibration. |
 | [`research_scout/claude_parse.py`](../src/research_scout/claude_parse.py) | One structured question to Claude over the Anthropic API: a prompt in, a checked object out. |
 | [`research_scout/clock.py`](../src/research_scout/clock.py) | The few ways this package writes, reads and cuts time, in one place. |
 | [`research_scout/cloud.py`](../src/research_scout/cloud.py) | Cloud persistence for the library: one SQLite file in a Cloud Storage bucket. |
@@ -92,6 +91,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/quotes.py`](../src/research_scout/quotes.py) | Is a quoted passage really in the text? |
 | [`research_scout/ratings.py`](../src/research_scout/ratings.py) | Rating in Telegram: one tap under an item becomes a rating in the library. |
 | [`research_scout/reader_agent.py`](../src/research_scout/reader_agent.py) | The avatar's agent on a reader box: a small computer at home with a graphics chip (the owner's Jetson) that runs a language model locally (docs/reader.md). |
+| [`research_scout/records.py`](../src/research_scout/records.py) | Encrypted copies outside Google of the records that are not in the library. |
 | [`research_scout/replicas.py`](../src/research_scout/replicas.py) | Encrypted copies of the library outside Google: the private half of the memory layer. |
 | [`research_scout/retries.py`](../src/research_scout/retries.py) | What a retry is told, for the two loops that write code (skillsmith.py, workshop_agent.py). |
 | [`research_scout/review_agent.py`](../src/research_scout/review_agent.py) | The reading half of the avatar's pull request reviews (docs/reviews.md). |

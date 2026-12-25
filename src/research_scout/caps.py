@@ -140,6 +140,10 @@ IDEAS_MAX_PER_DAY = 3
 IDEAS_MAX_STUCK_PER_DAY = 2  # things that keep failing
 IDEAS_MAX_OPEN = 30  # no model call once this many wait for him
 
+# The weekly fix (docs/weekly-fix.md): how many of its own pull requests from it may wait for
+# the owner at once. One a week is fixed in weekfix.py: a weekly card asks for one fix at most.
+WEEKLY_FIX_MAX_OPEN = 2
+
 # The chart scout (docs/charts.md): paper forecasts only, no model calls and no orders, so it
 # spends no dollars. Its limits keep it inside Tiingo's free Starter plan (50 requests an hour,
 # 1,000 a day, 500 symbols a month; one request per symbol per day) and the owner's attention.

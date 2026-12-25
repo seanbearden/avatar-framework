@@ -275,11 +275,18 @@ class FleetReader:
         status, body = self.get("/api/1/vehicles")
         if status != 200:
             raise CarError(f"Tesla's vehicle list answered {status}.")
-        return [v for v in (body or {}).get("response") or [] if isinstance(v, dict)]
+        cars = body.get("response") if isinstance(body, dict) else None
+        if not isinstance(cars, list):
+            raise CarError("Tesla's vehicle list came back unreadable; I'll try again later.")
+        return [v for v in cars if isinstance(v, dict)]
 
     def cached(self, vin: str) -> tuple[int, dict[str, Any]]:
         status, body = self.get(f"/api/1/vehicles/{vin}/vehicle_data_cached")
-        return status, ((body or {}).get("response") or {}) if status == 200 else {}
+        if status != 200:
+            return status, {}
+        if not isinstance(body, dict) or "response" not in body:
+            raise CarError("The car's last report came back unreadable; I'll try again later.")
+        return status, body["response"] or {}
 
 
 # ---- what a look says -------------------------------------------------------------------------

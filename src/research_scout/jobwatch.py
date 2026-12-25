@@ -57,9 +57,11 @@ def _why(gh: Any, job: dict[str, Any]) -> str:
 def run_jobwatch(lib: Library, gh: Any, push: Push | None, now: datetime) -> dict[str, Any]:
     """One look. `gh` is the avatar's account on its own repository (propose.GitHubProposer)."""
     got = gh._ok("GET", f"/repos/{gh.repo}/actions/runs", params={"per_page": 50})
+    if not isinstance(got, dict) or not isinstance(got.get("workflow_runs"), list):
+        raise ValueError("GitHub did not answer with workflow runs")
     runs = [
         r
-        for r in got.get("workflow_runs") or []
+        for r in got["workflow_runs"]
         if r.get("status") == "completed" and now - _when(r) < LOOK_BACK
     ]
     saved = lib.get_cursor(CURSOR) or "{}"

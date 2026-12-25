@@ -47,7 +47,7 @@ import httpx
 from ..details import readme_start
 from ..interests import GithubPopular, InterestModel
 from ..models import Item
-from .base import register
+from .base import BAD_ENTRY, register, skipped_note
 
 API_URL = "https://api.github.com/search/repositories"
 PAGE = 100  # the most one search page holds
@@ -65,33 +65,43 @@ def auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def parse_repos(payload: dict[str, object], found_by: str = "new") -> list[Item]:
+def parse_repos(
+    payload: dict[str, object], found_by: str = "new", skipped: list[int] | None = None
+) -> list[Item]:
     items: list[Item] = []
     raw = payload.get("items")
-    for repo in raw if isinstance(raw, list) else []:
-        full_name = repo.get("full_name")
-        created = repo.get("created_at")
-        if not full_name or not created:
-            continue
-        owner = repo.get("owner") or {}
-        items.append(
-            Item(
-                id=f"github:{full_name}",
-                source="github",
-                title=full_name,
-                abstract=repo.get("description") or "",
-                authors=[owner.get("login", "")] if owner.get("login") else [],
-                categories=list(repo.get("topics") or []),
-                url=repo.get("html_url") or f"https://github.com/{full_name}",
-                published=datetime.fromisoformat(created.replace("Z", "+00:00")),
-                extra={
-                    "stars": repo.get("stargazers_count", 0),
-                    "language": repo.get("language"),
-                    "pushed_at": repo.get("pushed_at"),
-                    "found_by": found_by,
-                },
+    if not isinstance(raw, list):
+        raise ValueError("GitHub did not answer with search results")
+    lost = 0
+    for repo in raw:
+        try:
+            full_name = repo.get("full_name")
+            created = repo.get("created_at")
+            if not full_name or not created:
+                continue
+            owner = repo.get("owner") or {}
+            items.append(
+                Item(
+                    id=f"github:{full_name}",
+                    source="github",
+                    title=full_name,
+                    abstract=repo.get("description") or "",
+                    authors=[owner.get("login", "")] if owner.get("login") else [],
+                    categories=list(repo.get("topics") or []),
+                    url=repo.get("html_url") or f"https://github.com/{full_name}",
+                    published=datetime.fromisoformat(created.replace("Z", "+00:00")),
+                    extra={
+                        "stars": int(repo.get("stargazers_count") or 0),
+                        "language": repo.get("language"),
+                        "pushed_at": repo.get("pushed_at"),
+                        "found_by": found_by,
+                    },
+                )
             )
-        )
+        except BAD_ENTRY:  # a number where text was expected, say: that repository only
+            lost += 1
+    if lost and skipped is not None:
+        skipped.append(lost)
     return items
 
 
@@ -120,6 +130,8 @@ class GithubSource:
         # A failed "rising" or "popular" search is reported here and what was found is still
         # returned (pipeline.py lists these as errors of the run).
         self.warnings: dict[str, str] = {}
+        self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
+        self._skipped: list[int] = []
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
         if not interests.github_queries and interests.github_popular is None:
@@ -147,7 +159,7 @@ class GithubSource:
             },
         )
         found: dict[str, Item] = {}
-        self.warnings = {}
+        self.warnings, self.notes, self._skipped = {}, {}, []
         try:
             for found_by, window, min_stars in searches:
                 for q in interests.github_queries:
@@ -162,12 +174,13 @@ class GithubSource:
                             },
                         )
                         resp.raise_for_status()
-                    except httpx.HTTPError as exc:
+                        read = parse_repos(resp.json(), found_by, self._skipped)
+                    except (httpx.HTTPError, ValueError) as exc:  # or an answer of no use
                         if found_by == "new":
                             raise
                         self.warnings[found_by] = f"{type(exc).__name__}: {exc}"[:200]
                         break
-                    for item in parse_repos(resp.json(), found_by):
+                    for item in read:
                         if found_by == "new" and item.published < since:
                             continue
                         if int(item.extra.get("stars") or 0) < min_stars:
@@ -186,6 +199,8 @@ class GithubSource:
             # it would count as changed once more and be paid for once more.
             if mark := self.known.get(item.id, (None, ""))[1]:
                 item.extra.setdefault("again", mark)
+        if self._skipped:
+            self.notes["repositories"] = skipped_note(self._skipped)
         return list(found.values())
 
     def _took_off(self, item: Item, popular: GithubPopular) -> bool:
@@ -226,7 +241,7 @@ class GithubSource:
                     resp.raise_for_status()
                     wait = max(0.0, pause - (time.monotonic() - asked))
                     payload = resp.json()
-                    for item in parse_repos(payload, "popular"):
+                    for item in parse_repos(payload, "popular", self._skipped):
                         if item.id in self.known:
                             if self._took_off(item, popular):
                                 item.extra["again"] = f"{item.extra['stars']} stars, {day}"
@@ -238,7 +253,7 @@ class GithubSource:
                             fresh.setdefault(item.id, item)
                     if len(payload.get("items") or []) < PAGE:
                         break
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:
             # What was read before the failure is still good; the rest comes tomorrow.
             self.warnings["popular"] = f"{type(exc).__name__}: {exc}"[:200]
         ranked = [sorted(x.values(), key=lambda i: (-pace(i, since), i.id)) for x in [back, *lists]]

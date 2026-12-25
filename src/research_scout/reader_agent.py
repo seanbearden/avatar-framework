@@ -127,6 +127,9 @@ def _json(url: str, body: dict[str, Any] | None = None, timeout: float = 30) -> 
         method="GET" if body is None else "POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed hosts
+        # urllib follows a redirect of a POST as a GET with no body: nothing was taken.
+        if body is not None and getattr(resp, "url", None) not in (None, url):
+            raise OSError("the post was redirected")
         return json.loads(resp.read() or b"null")
 
 

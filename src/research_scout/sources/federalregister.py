@@ -15,7 +15,7 @@ import httpx
 
 from ..interests import InterestModel
 from ..models import Item
-from .base import register
+from .base import BAD_ENTRY, register, skipped_note
 
 API_URL = "https://www.federalregister.gov/api/v1/documents.json"
 FIELDS = [
@@ -29,35 +29,41 @@ FIELDS = [
 ]
 
 
-def parse_documents(payload: dict[str, object]) -> list[Item]:
+def parse_documents(payload: dict[str, object], skipped: list[int] | None = None) -> list[Item]:
     items: list[Item] = []
     results = payload.get("results")
+    # A search with no documents has a count of 0 and no results.
+    if not isinstance(results, list) and payload.get("count") != 0:
+        raise ValueError("Federal Register did not answer with documents")
+    lost = 0
     for doc in results if isinstance(results, list) else []:
-        number, title, day = (
-            doc.get("document_number"),
-            doc.get("title"),
-            doc.get("publication_date"),
-        )
-        if not number or not title or not day:
-            continue
         try:
-            published = datetime.fromisoformat(day).replace(tzinfo=UTC)
-        except ValueError:
-            continue
-        agencies = [a.get("name") for a in doc.get("agencies") or [] if a.get("name")]
-        items.append(
-            Item(
-                id=f"fr:{number}",
-                source="federalregister",
-                title=str(title),
-                abstract=doc.get("abstract") or "",
-                authors=agencies,
-                categories=[doc["type"]] if doc.get("type") else [],
-                url=doc.get("html_url") or f"https://www.federalregister.gov/d/{number}",
-                published=published,
-                extra={"official": True},
+            number, title, day = (
+                doc.get("document_number"),
+                doc.get("title"),
+                doc.get("publication_date"),
             )
-        )
+            if not number or not title or not day:
+                continue
+            published = datetime.fromisoformat(day).replace(tzinfo=UTC)  # year 0: counted
+            agencies = [a.get("name") for a in doc.get("agencies") or [] if a.get("name")]
+            items.append(
+                Item(
+                    id=f"fr:{number}",
+                    source="federalregister",
+                    title=str(title),
+                    abstract=doc.get("abstract") or "",
+                    authors=agencies,
+                    categories=[doc["type"]] if doc.get("type") else [],
+                    url=doc.get("html_url") or f"https://www.federalregister.gov/d/{number}",
+                    published=published,
+                    extra={"official": True},
+                )
+            )
+        except BAD_ENTRY:  # a number where text was expected, say: that document only
+            lost += 1
+    if lost and skipped is not None:
+        skipped.append(lost)
     return items
 
 
@@ -72,6 +78,7 @@ class FederalRegisterSource:
         # A refusal of the whole site, kept apart from real errors: the doctor reports it as a
         # note and the scout carries on with its other sources.
         self.warnings: dict[str, str] = {}
+        self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
         if not interests.federal_register:
@@ -82,6 +89,8 @@ class FederalRegisterSource:
             timeout=30.0, headers={"User-Agent": "research-scout/0.1"}
         )
         found: dict[str, Item] = {}
+        skipped: list[int] = []
+        self.notes = {}
         try:
             for q in interests.federal_register:
                 resp = http.get(
@@ -104,10 +113,12 @@ class FederalRegisterSource:
                     )
                     return []
                 resp.raise_for_status()
-                for item in parse_documents(resp.json()):
+                for item in parse_documents(resp.json(), skipped):
                     found.setdefault(item.id, item)
         finally:
             if own:
                 http.close()
+        if skipped:
+            self.notes["documents"] = skipped_note(skipped)
         # A document carries a date, not a time, so compare days.
         return [i for i in found.values() if i.published.date() >= day]

@@ -13,6 +13,9 @@ Decoy numbers ("three antenna touches"), split and misspelt number words. So whe
 an operation) and whether it is sure; the code does the arithmetic. The text comes from
 Moltbook itself, not from another agent, and the model has no tools: whatever the text says,
 the most it can do is give a wrong number. Each call is priced and capped by the ledger.
+
+A reading it is not sure of is checked by up to two more, and goes out when two agree. Silence
+is no safer than a wrong answer: Moltbook counts an expired challenge as a failure too.
 """
 
 from __future__ import annotations
@@ -20,12 +23,14 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 from .ledger import BudgetExceeded, Ledger, estimate_tokens
 
 PURPOSE = "moltbook-challenge"
+READINGS = 3  # at most, of one challenge
 SYSTEM = (
     "You solve one obfuscated arithmetic word problem from a website's anti-spam check. The "
     "text has random capitals, stray symbols, split and misspelt words, and numbers written as "
@@ -41,9 +46,9 @@ _JSON = re.compile(r"\{.*\}", re.S)
 Chat = Callable[[str, str], tuple[str, int, int]]  # (system, prompt) -> (text, in, out)
 
 
-def parse(reply: str) -> str | None:
-    """The answer with two decimals from the model's reply, or None if it is not sure or the
-    reply is anything but the three fields."""
+def parse(reply: str) -> tuple[str, bool] | None:
+    """The answer with two decimals from the model's reply and whether it is sure of it, or None
+    if the reply is anything but the fields asked for."""
     m = _JSON.search(reply)
     if not m:
         return None
@@ -52,12 +57,12 @@ def parse(reply: str) -> str | None:
         a, b, op = float(got["a"]), float(got["b"]), str(got["op"]).strip()
     except (ValueError, KeyError, TypeError):
         return None
-    if got.get("sure") is not True or op not in "+-*/" or len(op) != 1:
+    if op not in "+-*/" or len(op) != 1:
         return None
     if not (math.isfinite(a) and math.isfinite(b)) or (op == "/" and b == 0):
         return None
     result = {"+": a + b, "-": a - b, "*": a * b, "/": a / b if b else 0.0}[op]
-    return f"{result:.2f}"
+    return f"{result:.2f}", got.get("sure") is True
 
 
 def model_reader(
@@ -65,14 +70,23 @@ def model_reader(
 ) -> Callable[[str], str | None]:
     def read(challenge: str) -> str | None:
         prompt = "Problem:\n" + challenge[:1000]
-        try:
-            ledger.authorize_tokens(model, estimate_tokens(SYSTEM + prompt), max_tokens)
-            text, tin, tout = chat(SYSTEM, prompt)
-        except BudgetExceeded:
-            return None
-        except Exception:  # noqa: BLE001 - no answer is the safe answer
-            return None
-        ledger.record(model=model, input_tokens=tin, output_tokens=tout, purpose=PURPOSE)
-        return parse(text)
+        read_as: Counter[str] = Counter()
+        for _ in range(READINGS):
+            try:
+                ledger.authorize_tokens(model, estimate_tokens(SYSTEM + prompt), max_tokens)
+                text, tin, tout = chat(SYSTEM, prompt)
+            except BudgetExceeded:
+                return None
+            except Exception:  # noqa: BLE001 - a failed call is one reading less
+                continue
+            ledger.record(model=model, input_tokens=tin, output_tokens=tout, purpose=PURPOSE)
+            got = parse(text)
+            if got is None:
+                continue
+            answer, sure = got
+            read_as[answer] += 1
+            if sure or read_as[answer] == 2:
+                return answer
+        return None
 
     return read

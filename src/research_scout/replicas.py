@@ -275,6 +275,14 @@ def latest_manifest(store: BlobStore, prefix: str) -> dict[str, Any] | None:
     return out
 
 
+def _there(store: BlobStore, manifest: dict[str, Any]) -> bool:
+    """Is the manifest's object still there, at its size? If not, a new copy is due."""
+    try:
+        return bool(store.size(manifest["object"]) == manifest["encrypted_size"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def replicate(
     cfg: ReplicaConfig,
     library_path: Path,
@@ -306,6 +314,7 @@ def replicate(
         "sha256": sha,
         "size": len(plain),
         "encrypted_size": len(cipher),
+        "encrypted_sha256": hashlib.sha256(cipher).hexdigest(),
         "created": now.astimezone(UTC).isoformat(),
         "run_id": run_id,
         "object": None,
@@ -315,7 +324,7 @@ def replicate(
     for target, store in stores:
         try:
             last = latest_manifest(store, target.prefix)
-            if last is not None and last.get("sha256") == sha:
+            if last is not None and last.get("sha256") == sha and _there(store, last):
                 out[target.name] = "unchanged"
                 continue
             obj = f"{target.prefix}library/{name}.sqlite.age"
@@ -393,15 +402,40 @@ def restore(store: BlobStore, prefix: str, identity: str, dest: Path) -> dict[st
     return {k: m[k] for k in ("generation", "created", "sha256", "_key")}
 
 
+def _why_unreadable(cipher: bytes, manifest: dict[str, Any]) -> str:
+    """What is wrong with a copy that does not decrypt."""
+    size, sha = manifest.get("encrypted_size"), manifest.get("encrypted_sha256")
+    if not cipher:
+        return "the copy is empty"
+    if size is not None and len(cipher) < size:
+        return f"the copy is truncated: {len(cipher)} of {size} bytes"
+    if (size is not None and len(cipher) != size) or (
+        sha and hashlib.sha256(cipher).hexdigest() != sha
+    ):
+        return "the copy was altered: these are not the bytes that were uploaded"
+    if sha:
+        return "the copy is as uploaded, but not encrypted to this key"
+    return "the copy was altered, or is not encrypted to this key"  # an older manifest
+
+
 def verify(store: BlobStore, target: ReplicaTarget, identity: str) -> dict[str, Any]:
     """The full drill: newest copy -> decrypt -> SHA-256 -> SQLite integrity check -> counts.
     Needs the private key, so it runs on the owner's machine."""
     import tempfile
 
+    from .library import LEGACY, MIGRATIONS
+
     m = latest_manifest(store, target.prefix)
     if m is None:
         raise RuntimeError(f"{target.name}: no copies")
-    plain = decrypt(store.get(m["object"]), identity)
+    cipher = store.get(m["object"])
+    public_of(identity)  # a bad identity is the key's fault, not the copy's
+    try:
+        plain = decrypt(cipher, identity)
+    except Exception as exc:
+        raise RuntimeError(
+            f"{target.name}: {_why_unreadable(cipher, m)} ({type(exc).__name__}: {exc})"
+        ) from exc
     sha = hashlib.sha256(plain).hexdigest()
     if sha != m["sha256"]:
         raise RuntimeError(f"{target.name}: SHA-256 differs from the manifest")
@@ -413,10 +447,20 @@ def verify(store: BlobStore, target: ReplicaTarget, identity: str) -> dict[str, 
             check = db.execute("PRAGMA integrity_check").fetchone()[0]
             items = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
             runs = db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+            applied = set()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone():
+                applied = {r[0] for r in db.execute("SELECT name FROM schema_migrations")}
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError(f"{target.name}: not a sound library: {exc}") from exc
         finally:
             db.close()
     if check != "ok":
         raise RuntimeError(f"{target.name}: integrity_check said {check}")
+    if newer := sorted(applied - {name for name, _ in MIGRATIONS} - set(LEGACY)):
+        raise RuntimeError(
+            f"{target.name}: the copy has a newer schema than this code ({', '.join(newer)}); "
+            "update research-scout and verify again"
+        )
     return {
         "target": target.name,
         "object": m["object"],

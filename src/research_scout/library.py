@@ -738,13 +738,14 @@ class Library:
         usd: float,
         purpose: str,
         item_id: str | None,
-    ) -> None:
+    ) -> int:
         with self.db:
-            self.db.execute(
+            cur = self.db.execute(
                 "INSERT INTO costs (ts, run_id, model, input_tokens, output_tokens, usd, purpose, "
                 "item_id) VALUES (?,?,?,?,?,?,?,?)",
                 (_now(), run_id, model, input_tokens, output_tokens, usd, purpose, item_id),
             )
+        return int(cur.lastrowid or 0)
 
     def spent_between(self, start: datetime, end: datetime) -> float:
         row = self.db.execute(

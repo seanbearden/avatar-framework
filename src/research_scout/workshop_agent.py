@@ -28,6 +28,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from . import fence, retries
+from .fence import clean_text as clean_text
 from .ledger import BudgetExceeded, Ledger, estimate_tokens, price
 from .workshop_sandbox import Sandbox, SandboxJob, SandboxResult
 
@@ -296,17 +297,6 @@ def make_diff(contents: dict[str, str], new: dict[str, str]) -> str:
         )
         for p, text in sorted(new.items())
     )
-
-
-def clean_text(text: str, limit: int) -> str:
-    """Model-written words for a public page: no @mentions (which notify people), no links
-    except to GitHub, no HTML."""
-    text = re.sub(r"<[^>]+>", "", text)
-    # A tag or comment left open would hide the rest of the text from whoever reads the page.
-    text = re.sub(r"<(?=[!?/A-Za-z])", "< ", text)
-    text = re.sub(r"(?<![\w`])@([A-Za-z0-9-]+)", r"\1", text)
-    text = re.sub(r"https?://(?!github\.com/)[^\s)]+", "(link removed)", text)
-    return text.strip()[:limit]
 
 
 def build_fixer(

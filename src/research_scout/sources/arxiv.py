@@ -22,7 +22,7 @@ import httpx
 
 from ..interests import InterestModel
 from ..models import Item
-from .base import register
+from .base import BAD_ENTRY, register, skipped_note
 
 API_URL = "https://export.arxiv.org/api/query"
 NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
@@ -39,29 +39,37 @@ def _text(el: ET.Element | None) -> str:
     return " ".join((el.text or "").split()) if el is not None else ""
 
 
-def parse_feed(xml_text: str) -> list[Item]:
+def parse_feed(xml_text: str, skipped: list[int] | None = None) -> list[Item]:
     root = ET.fromstring(xml_text)
+    if root.tag != f"{{{NS['a']}}}feed":  # a web page is not a day with no papers
+        raise ValueError("arXiv did not answer with a feed")
     items: list[Item] = []
+    lost = 0
     for entry in root.findall("a:entry", NS):
-        raw_id = _text(entry.find("a:id", NS))  # http://arxiv.org/abs/2612.01234v1
-        if not raw_id:
-            continue
-        arxiv_id = raw_id.rsplit("/abs/", 1)[-1]
-        base_id = re.sub(r"v\d+$", "", arxiv_id)
-        items.append(
-            Item(
-                id=f"arxiv:{base_id}",
-                source="arxiv",
-                title=_text(entry.find("a:title", NS)),
-                abstract=_text(entry.find("a:summary", NS)),
-                authors=[_text(a.find("a:name", NS)) for a in entry.findall("a:author", NS)],
-                categories=[c.get("term", "") for c in entry.findall("a:category", NS)],
-                url=f"https://arxiv.org/abs/{base_id}",
-                published=datetime.fromisoformat(
-                    _text(entry.find("a:published", NS)).replace("Z", "+00:00")
-                ),
+        try:
+            raw_id = _text(entry.find("a:id", NS))  # http://arxiv.org/abs/2612.01234v1
+            if not raw_id:
+                continue
+            arxiv_id = raw_id.rsplit("/abs/", 1)[-1]
+            base_id = re.sub(r"v\d+$", "", arxiv_id)
+            items.append(
+                Item(
+                    id=f"arxiv:{base_id}",
+                    source="arxiv",
+                    title=_text(entry.find("a:title", NS)),
+                    abstract=_text(entry.find("a:summary", NS)),
+                    authors=[_text(a.find("a:name", NS)) for a in entry.findall("a:author", NS)],
+                    categories=[c.get("term", "") for c in entry.findall("a:category", NS)],
+                    url=f"https://arxiv.org/abs/{base_id}",
+                    published=datetime.fromisoformat(
+                        _text(entry.find("a:published", NS)).replace("Z", "+00:00")
+                    ),
+                )
             )
-        )
+        except BAD_ENTRY:  # a date in year 0, say: that entry, not the page
+            lost += 1
+    if lost and skipped is not None:
+        skipped.append(lost)
     return items
 
 
@@ -81,6 +89,7 @@ class ArxivSource:
         self.max_results = max_results
         self.max_pages = max_pages
         self._sleep = sleep
+        self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
         """Submissions in the interest model's categories published after `since`.
@@ -99,6 +108,8 @@ class ArxivSource:
         )
         found: dict[str, Item] = {}
         waits = list(RETRY_WAITS_S)  # shared by every page of this run
+        skipped: list[int] = []
+        self.notes = {}
         try:
             for page in range(self.max_pages):
                 if page:
@@ -110,11 +121,15 @@ class ArxivSource:
                     "start": page * self.max_results,
                     "max_results": self.max_results,
                 }
-                items = parse_feed(self._get(http, params, waits).text)
+                before = sum(skipped)
+                items = parse_feed(self._get(http, params, waits).text, skipped)
                 for i in items:
                     if i.published >= since:
                         found.setdefault(i.id, i)
-                if len(items) < self.max_results or any(i.published < since for i in items):
+                if skipped:
+                    self.notes["entries"] = skipped_note(skipped)
+                read = len(items) + sum(skipped) - before  # a skipped entry still fills the page
+                if read < self.max_results or any(i.published < since for i in items):
                     return list(found.values())
         finally:
             if own:

@@ -445,8 +445,14 @@ def post(url: str, body: dict[str, Any]) -> None:
         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30):  # noqa: S310
-        pass
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
+        said: bytes = resp.read(100)
+    try:  # a redirected POST ends at a page that answers 200: only the avatar's "ok" counts
+        ok = json.loads(said)["ok"] is True
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise OSError("the report was not taken: the answer is not the avatar's")
 
 
 def _install(files: dict[str, bytes]) -> None:
@@ -577,6 +583,8 @@ def told(data: bytes, chair: Chair | None) -> tuple[str, int | None]:
     try:
         got = json.loads(raw)
     except ValueError:
+        if raw.lstrip().startswith("<"):  # a sign-in page, not the avatar's words
+            raise
         return raw, None  # an older service sends the text alone
     if not isinstance(got, dict):
         return raw, None

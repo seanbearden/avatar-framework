@@ -74,6 +74,7 @@ MAX_TAPS_PER_SYNC = 500
 MAX_ONE_CHARS = 1500  # about 220 words: a minute at an easy reading pace
 MAX_QUOTE_CHARS = 160  # of a passage shown under a claim
 MAX_FIVE_CHARS = 4000  # one Telegram message
+MAX_REVEAL_CHARS = 4000  # the same: Telegram refuses a longer edit, and the card would be lost
 COIN = 0.25  # what saying 50% every time scores: the number a prediction record has to beat
 _TICKET = re.compile(r"[0-9a-f]{16}")
 _TAP = re.compile(r"^depth/taps/([0-9a-f]{16})/(\d{13})-([a-z][a-z0-9])$")
@@ -312,8 +313,34 @@ def reveal_text(predict: dict[str, Any], p: float, n: int, total: float) -> str:
     ]
     if quote := _line(predict.get("quote"), 400):
         lines.append(f"{predict.get('quote_from') or 'In the paper’s words'}: “{quote}”")
+    if case := _case_against(predict, p, truth):
+        lines += ["", case]
+    head = "\n".join(lines)
     card = str(predict.get("card") or "").strip()
-    return "\n".join(lines) + (f"\n\n{card}" if card else "")
+    room = MAX_REVEAL_CHARS - len(head) - 2
+    if len(card) > room:  # keep the end, where the link is
+        body, _, last = card.rpartition("\n")
+        card = f"{body[: max(0, room - len(last) - 3)].rstrip()} …\n{last}"
+    return head + (f"\n\n{card}" if card else "")
+
+
+def _case_against(predict: dict[str, Any], p: float, truth: bool) -> str:
+    """The argument against the side he took, written before the answer was known. At 50% he
+    took none, and gets the case for what turned out to be so."""
+    cases = predict.get("against")
+    if not isinstance(cases, dict):
+        return ""
+    side = (not truth) if p == 0.5 else p > 0.5
+    case = _line(cases.get("true" if side else "false"), 400)
+    if not case:
+        return ""
+    if p == 0.5:
+        head = "The case for what came out"
+    elif side == truth:
+        head = "The best case against you, which lost this time"
+    else:
+        head = "The case against your guess"
+    return f"{head} (my argument from before the run, not a finding): {case}"
 
 
 def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) -> Tap:

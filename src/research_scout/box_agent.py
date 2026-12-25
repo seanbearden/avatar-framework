@@ -234,8 +234,12 @@ def post(url: str, body: dict[str, Any]) -> None:
         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30):  # noqa: S310
-        pass
+    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
+        # urllib follows a redirect of a POST as a GET with no body, and a sign-in page is a
+        # 200: neither took the result.
+        moved = getattr(resp, "url", None) not in (None, url)
+        if moved or resp.headers.get("Content-Type", "").startswith("text/html"):
+            raise OSError("the post was not taken: redirected, or answered by a web page")
 
 
 def _install(files: dict[str, bytes]) -> None:

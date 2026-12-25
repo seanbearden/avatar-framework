@@ -672,6 +672,8 @@ def fetch(
             except Exception:  # noqa: BLE001 - one unreadable copy must not stop the others
                 damaged.add(i)
                 continue
+            if not found:  # listed, but the host has nothing to give
+                damaged.add(i)
             for nth, (blob, stored) in enumerate(found):
                 try:
                     piece = open_piece(writer, verify_key, day, i, blob, stored)
@@ -683,8 +685,14 @@ def fetch(
                 # Of two copies of a piece keep the one that arrived first.
                 if old is None or (old.stored and stored < old.stored):
                     groups[piece.head][i] = piece
-    best = max(groups.values(), key=len, default={})
-    return Burial(day, [best[i] for i in sorted(best)], sorted(damaged))
+    # Two burials under one day: one that can be rebuilt and whose pieces arrived when it says
+    # they did beats a larger one that did not.
+    burials = [Burial(day, [g[i] for i in sorted(g)], sorted(damaged)) for g in groups.values()]
+    return max(
+        burials,
+        key=lambda b: (b.whole and b.on_time, b.whole, len(b.pieces)),
+        default=Burial(day, [], sorted(damaged)),
+    )
 
 
 # ---- what the job does -----------------------------------------------------------------------

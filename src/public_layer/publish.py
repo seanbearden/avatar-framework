@@ -55,11 +55,17 @@ def git_env(token: str) -> dict[str, str]:
 def accept_invitation(repo: str, client: httpx.Client) -> bool:
     """Accept the owner's pending invitation to `repo`, if there is one. Only that repository's."""
     got = client.get(f"{API}/user/repository_invitations", params={"per_page": 100})
-    if got.status_code != 200:
-        return False
-    for inv in got.json():
+    # An outage raises: False means there is no invitation.
+    got.raise_for_status()
+    invitations = got.json()
+    if not isinstance(invitations, list):
+        raise ValueError("GitHub's answer is not a list of invitations")
+    for inv in invitations:
         if str(inv.get("repository", {}).get("full_name", "")).lower() == repo.lower():
-            return client.patch(f"{API}/user/repository_invitations/{inv['id']}").status_code == 204
+            done = client.patch(f"{API}/user/repository_invitations/{inv['id']}")
+            if done.status_code != 204:
+                raise httpx.HTTPError(f"accepting the invitation: HTTP {done.status_code}")
+            return True
     return False
 
 
@@ -74,8 +80,11 @@ def ensure_repo(cfg: LayerConfig, client: httpx.Client) -> str:
             return ""
         if got.status_code not in (200, 404):
             return f"refused: could not read the destination ({got.status_code})"
-        if attempt == 0 and not accept_invitation(repo, client):
-            break
+        try:
+            if attempt == 0 and not accept_invitation(repo, client):
+                break
+        except (httpx.HTTPError, ValueError) as exc:
+            return f"refused: could not accept an invitation ({type(exc).__name__})"
     if got.status_code == 404:
         return "refused: the destination does not exist or the avatar is not invited to it"
     return "refused: the token may not push to the destination"

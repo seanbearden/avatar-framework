@@ -11,6 +11,7 @@ Prices are Anthropic first-party list prices in USD per million tokens (input, o
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -88,9 +89,24 @@ def billable(usage: dict[str, Any] | None, prompt: str, max_tokens: int) -> tupl
     missing count is charged at what was authorised (the estimated prompt, the full output
     allowance)."""
     usage = usage or {}
-    tin = int(usage.get("input_tokens") or 0) or estimate_tokens(prompt)
-    tout = int(usage.get("output_tokens") or 0) or max_tokens
+    tin = _tokens(usage.get("input_tokens")) or estimate_tokens(prompt)
+    tout = _tokens(usage.get("output_tokens")) or max_tokens
     return tin, tout
+
+
+def _tokens(n: Any) -> int:
+    """A reported token count, or 0 where it is missing, negative or not a number: a count
+    that could lower the books is no count."""
+    try:
+        x = float(n)
+    except (TypeError, ValueError):
+        return 0
+    return int(x) if math.isfinite(x) and x > 0 else 0
+
+
+def _usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """What a call is charged in the books: never less than nothing."""
+    return max(0.0, price(model, max(0, input_tokens), max(0, output_tokens)))
 
 
 def money(usd: float) -> str:
@@ -165,7 +181,7 @@ class Ledger:
         purpose: str,
         item_id: str | None = None,
     ) -> float:
-        usd = price(model, input_tokens, output_tokens)
+        usd = _usd(model, input_tokens, output_tokens)
         self.job_spent += usd
         self.library.record_cost(
             run_id=self.run_id,
@@ -176,6 +192,55 @@ class Ledger:
             purpose=purpose,
             item_id=item_id,
         )
+        return usd
+
+    def reserve(
+        self,
+        *,
+        model: str,
+        input_tokens: int,
+        max_tokens: int,
+        purpose: str,
+        item_id: str | None = None,
+    ) -> int:
+        """Record a call at its worst case before it is made; return the row for `settle`. A
+        call that raises, times out or is killed before it is settled stays in the books at
+        that worst case, never at nothing."""
+        usd = _usd(model, input_tokens, max_tokens)
+        self.job_spent += usd
+        return self.library.record_cost(
+            run_id=self.run_id,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=max_tokens,
+            usd=usd,
+            purpose=purpose,
+            item_id=item_id,
+        )
+
+    def settle(self, row: int, *, model: str, input_tokens: int, output_tokens: int) -> float:
+        """Replace a reserved call's worst case with what it cost. A count the provider did not
+        report (zero, negative, not a number) keeps the reserved figure, as `billable` does."""
+        db = self.library.db
+        was = db.execute(
+            "SELECT input_tokens, output_tokens, usd FROM costs WHERE id=?", (row,)
+        ).fetchone()
+        if was is None:
+            return self.record(
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                purpose="unreserved",
+            )
+        tin = _tokens(input_tokens) or int(was[0])
+        tout = _tokens(output_tokens) or int(was[1])
+        usd = _usd(model, tin, tout)
+        with db:
+            db.execute(
+                "UPDATE costs SET input_tokens=?, output_tokens=?, usd=? WHERE id=?",
+                (tin, tout, usd, row),
+            )
+        self.job_spent += usd - float(was[2])
         return usd
 
 

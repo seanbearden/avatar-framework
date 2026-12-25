@@ -20,12 +20,13 @@ import html
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 
 from ..interests import InterestModel
 from ..models import Item
-from .base import register
+from .base import BAD_ENTRY, register, skipped_note
 
 API_URL = "https://hn.algolia.com/api/v1/search_by_date"
 ITEM_URL = "https://news.ycombinator.com/item?id={id}"
@@ -40,33 +41,46 @@ def _text(raw: object) -> str:
     return " ".join(html.unescape(_TAG.sub(" ", raw)).split())
 
 
-def parse_hits(payload: dict[str, object]) -> list[Item]:
+def parse_hits(payload: dict[str, object], skipped: list[int] | None = None) -> list[Item]:
     items: list[Item] = []
     hits = payload.get("hits")
-    for hit in hits if isinstance(hits, list) else []:
-        oid, title, ts = hit.get("objectID"), hit.get("title"), hit.get("created_at_i")
-        if not oid or not title or not isinstance(ts, int):
+    if not isinstance(hits, list):
+        raise ValueError("Hacker News did not answer with hits")
+    lost = 0
+    for hit in hits:
+        try:
+            item = _hit(hit)
+        except BAD_ENTRY:
+            lost += 1
             continue
-        discussion = ITEM_URL.format(id=oid)
-        tags = hit.get("_tags") or []
-        items.append(
-            Item(
-                id=f"hn:{oid}",
-                source="hackernews",
-                title=str(title),
-                abstract=_text(hit.get("story_text")),
-                authors=[hit["author"]] if hit.get("author") else [],
-                categories=["show_hn"] if "show_hn" in tags else [],
-                url=hit.get("url") or discussion,
-                published=datetime.fromtimestamp(ts, tz=UTC),
-                extra={
-                    "points": hit.get("points") or 0,
-                    "comments": hit.get("num_comments") or 0,
-                    "discussion": discussion,
-                },
-            )
-        )
+        if item is not None:
+            items.append(item)
+    if lost and skipped is not None:
+        skipped.append(lost)
     return items
+
+
+def _hit(hit: Any) -> Item | None:
+    oid, title, ts = hit.get("objectID"), hit.get("title"), hit.get("created_at_i")
+    if not oid or not title or not isinstance(ts, int):
+        return None
+    discussion = ITEM_URL.format(id=oid)
+    tags = hit.get("_tags") or []
+    return Item(
+        id=f"hn:{oid}",
+        source="hackernews",
+        title=str(title),
+        abstract=_text(hit.get("story_text")),
+        authors=[hit["author"]] if hit.get("author") else [],
+        categories=["show_hn"] if "show_hn" in tags else [],
+        url=hit.get("url") or discussion,
+        published=datetime.fromtimestamp(ts, tz=UTC),
+        extra={
+            "points": hit.get("points") or 0,
+            "comments": hit.get("num_comments") or 0,
+            "discussion": discussion,
+        },
+    )
 
 
 @register
@@ -83,6 +97,7 @@ class HackerNewsSource:
         self._client = client
         self.per_query = per_query
         self._now = now
+        self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
         since = min(since, self._now() - REVISIT)
@@ -98,6 +113,8 @@ class HackerNewsSource:
             timeout=30.0, headers={"User-Agent": "research-scout/0.1"}
         )
         found: dict[str, Item] = {}
+        skipped: list[int] = []
+        self.notes = {}
         try:
             for params in searches:
                 resp = http.get(
@@ -105,9 +122,11 @@ class HackerNewsSource:
                     params={**params, "numericFilters": filters, "hitsPerPage": self.per_query},
                 )
                 resp.raise_for_status()
-                for item in parse_hits(resp.json()):
+                for item in parse_hits(resp.json(), skipped):
                     found.setdefault(item.id, item)
         finally:
             if own:
                 http.close()
+        if skipped:
+            self.notes["hits"] = skipped_note(skipped)
         return [i for i in found.values() if i.published >= since]

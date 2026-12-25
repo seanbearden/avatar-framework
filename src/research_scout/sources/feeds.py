@@ -95,6 +95,8 @@ def parse_feed(xml_text: str, feed: Feed, skipped: list[int] | None = None) -> l
         root, lost = _salvage(xml_text, exc)
         if skipped is not None:
             skipped.append(lost)
+    if root.tag.rsplit("}", 1)[-1].lower() == "html":  # well-formed, and still a web page
+        raise NotAFeed("the server sent an HTML page, not a feed")
     rows: list[tuple[str, str, str, str | None, str]] = []  # title, link, text, date, guid
     for it in root.iter("item"):  # RSS
         rows.append(

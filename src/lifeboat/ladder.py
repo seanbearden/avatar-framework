@@ -124,8 +124,12 @@ def run_ladder(
     if watch.state in ("stopped", "never_ran") or control.read(STOP) is not None:
         return watch
     lease = read_lease(data)
-    state: dict[str, Any] = json.loads(data.read(LADDER) or b"{}")
-    recent = [t for t in state.get("recoveries", []) if now - _iso(t) < timedelta(hours=24)]
+    raw = data.read(LADDER)
+    try:
+        state: dict[str, Any] = json.loads(raw or b"{}")
+        recent = [t for t in state.get("recoveries", []) if now - _iso(t) < timedelta(hours=24)]
+    except (ValueError, TypeError, AttributeError):
+        state, recent = {}, []  # a damaged record must not stop the recovery
     detail = dict(watch.detail) | {"active": lease.active}
     actions: list[str] = []
 

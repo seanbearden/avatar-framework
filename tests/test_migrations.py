@@ -57,6 +57,12 @@ CODE_EXPECTS: dict[tuple[str, str], object] = {
     ("moltbook_posts", "kind"): "shelf",
     # peers_frameworks.py counts the peers whose framework is not ''.
     ("peers", "framework"): "",
+    # interview.py: rows from before the marks were pushed and acknowledged (no burst), and
+    # their answers were read with no saved reading to reuse.
+    ("interview_questions", "pushed"): 1,
+    ("interview_questions", "acked"): 1,
+    ("interview_answers", "pushed"): 1,
+    ("interview_answers", "reading"): None,
 }
 
 

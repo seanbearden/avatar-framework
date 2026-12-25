@@ -32,15 +32,19 @@ def ask_parsed(
     max_tokens: int,
     schema: type[T],
     what: str,
+    effort: str = "",
 ) -> tuple[T, int, int]:
     """(the answer, tokens in, tokens out). Raises ValueError, naming `what` was asked for, when
-    the model declined, was cut off or gave nothing that fits `schema`."""
+    the model declined, was cut off or gave nothing that fits `schema`. `effort` bounds how long
+    it thinks, which counts towards `max_tokens`; "" leaves the model's own default."""
+    more: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
     resp = client.messages.parse(
         model=model,
         max_tokens=max_tokens,
         system=system,
         messages=[{"role": "user", "content": prompt}],
         output_format=schema,
+        **more,
     )
     if resp.stop_reason in ("refusal", "max_tokens") or resp.parsed_output is None:
         raise ValueError(f"no {what} ({resp.stop_reason})")

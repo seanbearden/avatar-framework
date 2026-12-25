@@ -22,6 +22,16 @@ class Source(Protocol):
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]: ...
 
 
+# What reading one entry of a stranger's answer can raise: a number, a null or a list where text
+# was expected (pydantic's ValidationError is a ValueError), a date in year 0 or 99999. The
+# entry is skipped and counted; the rest of the answer is read.
+BAD_ENTRY = (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError)
+
+
+def skipped_note(skipped: list[int]) -> str:
+    return f"{sum(skipped)} entr(ies) unreadable and skipped"
+
+
 SOURCES: dict[str, Callable[[], Source]] = {}
 
 

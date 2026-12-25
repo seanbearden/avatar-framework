@@ -600,6 +600,13 @@ def _request(url: str, body: dict[str, str] | None = None) -> bytes:
             data: bytes = resp.read()
         except http.client.HTTPException as exc:  # not an OSError, as every caller expects
             raise OSError(f"the reply was cut off ({type(exc).__name__})") from exc
+    if body is not None:  # a redirected POST ends at a page that answers 200
+        try:
+            ok = json.loads(data)["ok"] is True
+        except (ValueError, KeyError, TypeError):
+            ok = False
+        if not ok:
+            raise OSError("not taken: the answer is not the avatar's")
     return data
 
 

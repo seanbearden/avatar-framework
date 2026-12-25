@@ -244,7 +244,7 @@ def arxiv_id(item: Item) -> str | None:
 
 
 # Answers that mean "not now", as opposed to "this paper has no such page".
-TRY_LATER = frozenset({403, 429, 500, 502, 503, 504})
+TRY_LATER = frozenset({401, 403, 429, 500, 502, 503, 504})
 
 
 class PaperReader:
@@ -290,6 +290,8 @@ class PaperReader:
                 return text, "paper_html"
         down = resp is None or resp.status_code in TRY_LATER
         resp = self._get(PDF_URL.format(arxiv_id=paper_id))
+        if resp is not None and resp.status_code == 200 and not resp.content.startswith(b"%PDF"):
+            resp = None  # a web page where the PDF should be: not the paper's fault
         if resp is not None and resp.status_code == 200 and len(resp.content) <= MAX_PDF_BYTES:
             text = cut_plain(pdf_text(resp.content), full or PAPER_BUDGET_CHARS)
             if len(text) >= MIN_USEFUL_CHARS:

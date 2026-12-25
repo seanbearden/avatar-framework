@@ -126,7 +126,10 @@ def github_get(token: str, client: Any = None) -> Get:
     def get(path: str, params: dict[str, Any] | None = None) -> Any:
         r = http.get(f"https://api.github.com{path}", headers=headers, params=params)
         r.raise_for_status()
-        return r.json()
+        got = r.json()
+        if not isinstance(got, dict | list):
+            raise ValueError("GitHub's answer is not an object or a list")
+        return got
 
     return get
 

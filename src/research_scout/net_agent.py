@@ -666,7 +666,9 @@ class Line:
                 http_.request("POST", to.path, json.dumps(body).encode(), headers)
                 resp = http_.getresponse()
                 if resp.status == 200:
-                    return parsed(resp.read(200).decode("utf-8", "replace"))
+                    answer = resp.read(200).decode("utf-8", "replace")
+                    _taken(answer)
+                    return parsed(answer)
                 wrong = NoLine("no answer")
             except OSError as exc:
                 wrong = exc
@@ -759,7 +761,15 @@ def post(url: str, body: dict[str, Any]) -> str:
     )
     with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
         said: bytes = resp.read(100)
-    return said.decode("utf-8", "replace").strip()
+    answer = said.decode("utf-8", "replace").strip()
+    _taken(answer)
+    return answer
+
+
+def _taken(answer: str) -> None:
+    """Raises unless the avatar said it has the report: a portal's sign-in page is a 200 too."""
+    if parsed(answer).get("ok") is not True:
+        raise NoLine("the answer is not the avatar's")
 
 
 def parsed(answer: str) -> dict[str, Any]:

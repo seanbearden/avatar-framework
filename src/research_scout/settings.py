@@ -65,7 +65,7 @@ ALLOWED: dict[str, frozenset[str]] = {
             "peers.moltbook.join.enabled",
         }
     ),
-    "audience": frozenset({"enabled", "talk.enabled"}),
+    "audience": frozenset({"enabled", "talk.enabled", "asks.enabled"}),
     "interview": frozenset({"enabled", "draft.enabled", "public_url"}),
     "coach": frozenset({"enabled", "public_url"}),
     "scrolling": frozenset({"enabled", "public_url"}),
@@ -96,6 +96,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "dev": frozenset({"enabled"}),
     "ideas": frozenset({"enabled"}),
     "linkedin": frozenset({"enabled"}),
+    "earner": frozenset({"enabled"}),
     "review": frozenset({"enabled"}),
     "follow": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),

@@ -58,6 +58,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/errtext.py`](../src/research_scout/errtext.py) | Error text that is safe to log, store and show. |
 | [`research_scout/evaluate.py`](../src/research_scout/evaluate.py) | Compare two judge versions on the same library items. |
 | [`research_scout/experiments.py`](../src/research_scout/experiments.py) | The experiment list: claims a computer could test, kept in one place. |
+| [`research_scout/eye_card.py`](../src/research_scout/eye_card.py) | Checks a copy of the camera's SD card (docs/eye-card.md): is every photo the one the camera saved, and is none missing? |
 | [`research_scout/failkind.py`](../src/research_scout/failkind.py) | What kind of outage an error is, told from its words. |
 | [`research_scout/feedback.py`](../src/research_scout/feedback.py) | Rating from the notification: one tap on the phone becomes a rating in the library. |
 | [`research_scout/fence.py`](../src/research_scout/fence.py) | Fencing strangers' text before a model reads it (docs/ai-security.md). |

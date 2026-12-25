@@ -172,6 +172,10 @@ BSKY_TALK_MAX_REPLIES_PER_DAY = 20
 BSKY_TALK_MAX_PER_ACCOUNT_PER_DAY = 5
 BSKY_TALK_MAX_PER_THREAD = 10  # to one account in one thread; two bots must not loop
 BSKY_TALK_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the monthly cap, never on top
+# What its conversations bring back to the owner (asks.py). The first limit is on his attention.
+ASKS_MAX_CARDS_PER_DAY = 6
+ASKS_MAX_READS_PER_DAY = 40
+ASKS_MAX_SPEND_PER_MONTH_USD = 5.0  # the reader, inside the monthly cap, never on top
 
 # The opportunity lane (docs/opportunities.md): GitHub's API and public pages, no model calls,
 # so no dollars. The limit is on the owner's attention. Config cannot raise it.

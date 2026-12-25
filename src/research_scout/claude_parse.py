@@ -12,6 +12,16 @@ from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
 
+# An answer that ended this way is not used, even when it parses. "schema_enforcement_failed" is
+# what models after Claude 5.5 say when their answer broke the schema: it can still be valid JSON
+# with plausible values. Asking again can work.
+NOT_AN_ANSWER = ("refusal", "max_tokens", "schema_enforcement_failed")
+
+
+def unusable(resp: Any) -> bool:
+    """Did this response end in a way that rules its content out?"""
+    return getattr(resp, "stop_reason", None) in NOT_AN_ANSWER
+
 
 def claude_client(client: Any | None = None, *, timeout: float = 90.0) -> Any:
     """`client`, or a real one with its own retries off: a retry it made by itself would be a
@@ -46,7 +56,7 @@ def ask_parsed(
         output_format=schema,
         **more,
     )
-    if resp.stop_reason in ("refusal", "max_tokens") or resp.parsed_output is None:
+    if unusable(resp) or resp.parsed_output is None:
         raise ValueError(f"no {what} ({resp.stop_reason})")
     return (
         schema.model_validate(resp.parsed_output),

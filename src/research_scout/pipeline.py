@@ -17,6 +17,7 @@ cursor is not advanced, so the next run covers the gap.
 from __future__ import annotations
 
 import random
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -32,12 +33,14 @@ from .held import work_held
 from .interests import InterestModel
 from .judges import Judge
 from .judges.triage import JudgeError, TriageJudge
-from .judges.turns import MAX_CONSECUTIVE_ERRORS, judge_in_turn
+from .judges.turns import MAX_CONSECUTIVE_ERRORS, judge_in_turn, judge_together
 from .judges.vet import VetJudge
 from .ledger import BudgetExceeded
 from .library import Library, Waiting
 from .models import Item
 from .quotas import fair_share
+from .read_more import PURPOSE as READ_MORE
+from .read_more import read_the_rest, reading_more
 from .sources import Source
 
 DEFAULT_LOOKBACK = timedelta(days=3)
@@ -158,7 +161,9 @@ def build_graph(
 
     def triage_node(state: ScoutState) -> ScoutState:
         assert triage is not None
-        return {"triage": run_triage(library, triage, interests, run_id)}
+        return {
+            "triage": run_triage(library, triage, interests, run_id, now=now, time_left=time_left)
+        }
 
     g.add_node("triage", triage_node)
     g.add_edge("store", "judge")
@@ -258,6 +263,8 @@ FAILURES_BEFORE_LAST = 2
 POPULAR_TRIAGE_SHARE = 0.2
 # The same for what Hugging Face picked out (sources/huggingface.py).
 PICKED_TRIAGE_SHARE = 0.15
+# And for the feeds the interest file marks `every_entry`.
+FEED_TRIAGE_SHARE = 0.1
 
 
 def select_for_triage(
@@ -265,16 +272,17 @@ def select_for_triage(
 ) -> list[tuple[Item, bool]]:
     """Pick which unjudged items the paid judge sees this run: (item, picked_at_random).
 
-    Links from other agents, popular repositories and Hugging Face picks have places of their own, up to a limit
-    each. Most of the other slots go to the best keyword scores (spend where the free signal
+    Links from other agents, popular repositories, Hugging Face picks and the feeds marked
+    `every_entry` have places of their own, up to a limit each. Most of the other slots go to the best keyword scores (spend where the free signal
     points). A fixed share goes to items drawn uniformly from the rest, because a judge that
     only ever sees the keyword judge's favourites can never show what the keyword judge misses.
     """
     version = f"{judge.version}+{interests.fingerprint()}"
-    failed = library.failed_calls(judge.name)
+    failed = Counter(library.failed_calls(judge.name))
+    failed.update(library.failed_calls(READ_MORE, judge=judge.name))
 
     def last(i: Waiting) -> bool:
-        return failed.get(i.id, 0) >= FAILURES_BEFORE_LAST
+        return failed[i.id] >= FAILURES_BEFORE_LAST
 
     # Chosen by id, source and date (Library.waiting); only what is picked is read whole.
     pool = sorted(library.waiting(judge.name, version), key=last)
@@ -301,8 +309,14 @@ def select_for_triage(
     found_picked = library.picked_ids()
     picked = [i for i in pool if i.id in found_picked and i.id not in taken]
     picked = picked[: round(judge.max_items * PICKED_TRIAGE_SHARE)]
-    first = peers + popular + picked
     taken |= {i.id for i in picked}
+    # And a feed about one thing he asked to follow: a post's title rarely has the keywords.
+    marked = tuple(f"feed:{f.name}:" for f in interests.feeds if f.every_entry)
+    followed = [i for i in pool if i.id.startswith(marked) and i.id not in taken]
+    followed.sort(key=lambda i: (last(i), -i.published.timestamp(), i.id))
+    followed = followed[: round(judge.max_items * FEED_TRIAGE_SHARE)]
+    taken |= {i.id for i in followed}
+    first = peers + popular + picked + followed
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(first)
     prior = library.scores("keyword")
@@ -327,14 +341,42 @@ def _sender(library: Library, peers: list[Waiting]) -> Callable[[Waiting], str]:
 
 
 def run_triage(
-    library: Library, judge: TriageJudge, interests: InterestModel, run_id: str
+    library: Library,
+    judge: TriageJudge,
+    interests: InterestModel,
+    run_id: str,
+    *,
+    now: datetime | None = None,
+    time_left: Callable[[], float | None] | None = None,
 ) -> dict[str, Any]:
-    """Run the paid judge until it is done, out of budget, or failing repeatedly."""
+    """Run the paid judge until it is done, out of budget, or failing repeatedly. While the
+    judge is set to read more (read_more.py), several calls run at once, and what came in past
+    the run's usual places is read after them, under a budget and a time limit of its own."""
+    now = now or datetime.now(UTC)
     out: dict[str, Any] = {"judged": 0, "skipped": 0, "usd": 0.0, "stopped": None}
     chosen = select_for_triage(library, judge, interests, run_id)
     items = ((item, {"explore": explored}) for item, explored in chosen)
-    for _ in judge_in_turn(library, judge, interests, run_id, items, out):
-        out["judged"] += 1
+    more = reading_more(library, judge.read_more, now)
+    if more is None:
+        for _ in judge_in_turn(library, judge, interests, run_id, items, out):
+            out["judged"] += 1
+    else:
+        for _ in judge_together(
+            library, judge, interests, run_id, items, out, at_once=more.calls_at_once
+        ):
+            out["judged"] += 1
+        if out["stopped"] is None:
+            out["more"] = read_the_rest(
+                library,
+                judge,
+                interests,
+                run_id,
+                more,
+                now=now,
+                time_left=time_left,
+                skip_sources={PEER_SOURCE},
+            )
+            out["judged"] += out["more"]["judged"]
     out["usd"] = round(judge.ledger.job_spent, 6)
     return out
 

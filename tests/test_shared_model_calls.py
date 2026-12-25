@@ -52,11 +52,46 @@ def test_a_structured_answer_comes_back_with_what_it_used() -> None:
 
 @pytest.mark.parametrize(
     ("stop", "parsed"),
-    [("refusal", {"text": "x"}), ("max_tokens", {"text": "x"}), ("end_turn", None)],
+    [
+        ("refusal", {"text": "x"}),
+        ("max_tokens", {"text": "x"}),
+        ("schema_enforcement_failed", {"text": "x"}),
+        ("end_turn", None),
+    ],
 )
 def test_a_refusal_a_cut_off_or_an_empty_answer_is_an_error(stop: str, parsed: Any) -> None:
     with pytest.raises(ValueError, match=rf"no ideas \({stop}\)"):
         ask(Client(stop, parsed))
+
+
+def test_langchain_does_not_hand_over_an_answer_that_broke_its_schema() -> None:
+    """The judges read `parsed`. langchain-anthropic before 1.9.3 filled it in even when Claude
+    5.6 said the answer broke the schema, and gave up on an answer with a sentence before it."""
+    lc = pytest.importorskip("langchain_anthropic")
+    messages = pytest.importorskip("langchain_core.messages")
+    outputs = pytest.importorskip("langchain_core.outputs")
+
+    class Canned(lc.ChatAnthropic):  # type: ignore[misc, name-defined]
+        reply: Any = None
+
+        def _generate(self, *a: Any, **kw: Any) -> Any:
+            return outputs.ChatResult(generations=[outputs.ChatGeneration(message=self.reply)])
+
+    def judged_as(stop: str, *texts: str) -> dict[str, Any]:
+        reply = messages.AIMessage(
+            content=[{"type": "text", "text": t} for t in texts],
+            response_metadata={"stop_reason": stop},
+        )
+        model = Canned(model="claude-sonnet-5-6", api_key="x", max_tokens=99, reply=reply)
+        chain = model.with_structured_output(Answer, include_raw=True, method="json_schema")
+        out: dict[str, Any] = chain.invoke("q")
+        return out
+
+    good = '{"text": "hi"}'
+    assert judged_as("end_turn", good)["parsed"] == Answer(text="hi")
+    assert judged_as("end_turn", "Here it is.", good)["parsed"] == Answer(text="hi")
+    broken = judged_as("schema_enforcement_failed", good)
+    assert broken["parsed"] is None and broken["parsing_error"] is not None
 
 
 def test_the_real_client_never_retries_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -127,6 +127,8 @@ class Ledger:
     job_spent: float = 0.0
     # Inside `within`: where job_spent may not go past.
     purse_ends: float | None = field(default=None, init=False, repr=False)
+    # The worst cases of the calls that are under way (`hold`): not spent yet, and not free.
+    held: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         learn_prices(self.library.model_prices())
@@ -143,7 +145,9 @@ class Ledger:
             self.caps.usd_per_day - day,
             self.caps.usd_per_month - month,
         )
-        return room if self.purse_ends is None else min(room, self.purse_ends - self.job_spent)
+        if self.purse_ends is not None:
+            room = min(room, self.purse_ends - self.job_spent)
+        return room - self.held
 
     @contextmanager
     def within(self, usd: float) -> Iterator[None]:
@@ -172,6 +176,18 @@ class Ledger:
                 f"{model}: worst case ${worst:.4f} exceeds remaining headroom ${room:.4f}"
             )
         return worst
+
+    def hold(self, model: str, prompt: str, max_tokens: int) -> float:
+        """Like `authorize`, for a call made while others are still under way: its worst case
+        counts against every cap until `release`, so calls that run side by side fit under the
+        caps together and not only one by one."""
+        worst = self.authorize(model, prompt, max_tokens)
+        self.held += worst
+        return worst
+
+    def release(self, worst: float) -> None:
+        """The call is over. What it cost goes in through `record`, as for any call."""
+        self.held = max(0.0, self.held - worst)
 
     def record(
         self,

@@ -16,6 +16,7 @@ from langchain.agents.middleware import ModelFallbackMiddleware, ModelRetryMiddl
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import StructuredTool
 from langgraph.types import Command
 from pydantic import Field
 
@@ -37,6 +38,7 @@ PRICES = {"m": (1.0, 10.0), "dear": (100.0, 1000.0)}  # a call of 1,000 in and 1
 class Scripted(BaseChatModel):
     model: str = "m"
     max_tokens: int | None = 100
+    tool: str = "page"
     turns: int = 0  # how many times it asks for a tool before it answers
     usage: dict[str, Any] | None = {"input_tokens": 1000, "output_tokens": 100}
     fail: int = 0
@@ -55,7 +57,7 @@ class Scripted(BaseChatModel):
         if len(self.seen) <= self.fail:
             raise ConnectionError("lost")
         done = sum(isinstance(m, ToolMessage) for m in messages)
-        call = [{"name": "page", "args": {}, "id": f"c{done}"}] if done < self.turns else []
+        call = [{"name": self.tool, "args": {}, "id": f"c{done}"}] if done < self.turns else []
         usage = {**self.usage, "total_tokens": 0} if self.usage else None
         message = AIMessage(self.says if not call else "", tool_calls=call, usage_metadata=usage)
         return ChatResult(generations=[ChatGeneration(message=message)])
@@ -182,6 +184,29 @@ def test_what_cannot_be_priced_is_an_error_not_free(
     assert model.seen == []
 
 
+def test_a_picture_costs_what_you_said_it_can_cost_at_most(tmp_path: Path) -> None:
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 90_000}}
+    asked = {"messages": [HumanMessage([{"type": "text", "text": "what is this?"}, picture])]}
+
+    def left_in_the_books(file: str, tokens: int) -> float:
+        cap = SpendCap(
+            tmp_path / file, usd_per_day=1, prices=PRICES, media_tokens={"image": tokens}
+        )
+        model = Scripted(usage=None)  # no count from the provider: the worst case stays
+        create_agent(model, [], middleware=[cap]).invoke(asked)  # type: ignore[arg-type]
+        return cap.spent()["day"]
+
+    small, large = left_in_the_books("a.sqlite", 1000), left_in_the_books("b.sqlite", 6000)
+    assert large - small == pytest.approx(0.005)  # 5,000 tokens at a dollar a million
+    assert small < 0.003  # its 90,000 letters are not counted as text
+
+
+@pytest.mark.parametrize("wrong", [{"picture": 5}, {"image": 0}])
+def test_a_wrong_media_price_is_an_error(tmp_path: Path, wrong: dict[str, int]) -> None:
+    with pytest.raises(ValueError, match="media_tokens"):
+        SpendCap(tmp_path / "b.sqlite", usd_per_day=1, media_tokens=wrong)
+
+
 def test_a_cap_needs_a_limit_and_a_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="at least one"):
         SpendCap(tmp_path / "s.sqlite")
@@ -297,3 +322,58 @@ def test_only_what_a_tool_returned_counts_as_a_quote() -> None:
     ]
     quotes = ["high tide in the harbour", "the moon is made of cheese"]
     assert quotes_found(quotes, messages) == [True, False]
+
+
+# -- agents that start agents
+
+
+def nested(outer: Any, inner: Any, use_async: bool) -> Any:
+    """An agent whose tool `task` starts another one, which makes five calls to the model."""
+
+    def task() -> str:
+        """Give the job to a subagent."""
+        sub = create_agent(Scripted(turns=4), [page], middleware=inner)
+        return str(sub.invoke({"messages": [HumanMessage("sub")]})["messages"][-1].text)
+
+    async def atask() -> str:
+        """Give the job to a subagent."""
+        sub = create_agent(Scripted(turns=4), [page], middleware=inner)
+        return str((await sub.ainvoke({"messages": [HumanMessage("sub")]}))["messages"][-1].text)
+
+    tool = StructuredTool.from_function(func=task, coroutine=atask, name="task")
+    model = Scripted(turns=1, tool="task")
+    agent = create_agent(model, [tool], middleware=outer)
+    ask: Any = {"messages": [HumanMessage("go")]}
+    return asyncio.run(agent.ainvoke(ask)) if use_async else agent.invoke(ask)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_subagents_calls_count_in_the_run_that_started_it(
+    tmp_path: Path, use_async: bool
+) -> None:
+    # Room for four calls: one of the main agent, three of the subagent.
+    cap = SpendCap(tmp_path / "b.sqlite", usd_per_run=0.0085, prices=PRICES)
+    result = nested([cap], [cap], use_async)
+    assert cap.spent()["day"] == pytest.approx(0.008)
+    assert result["messages"][-2].text.startswith("Stopped by the spending cap")
+    assert stopped(result["messages"][-1])
+    # The next run is a new one.
+    assert ask(Scripted(), cap).text == "done"
+
+
+def test_a_subagent_with_other_books_has_its_own_run(tmp_path: Path) -> None:
+    outer = SpendCap(tmp_path / "a.sqlite", usd_per_run=0.0045, prices=PRICES)
+    inner = SpendCap(tmp_path / "b.sqlite", usd_per_run=0.0105, prices=PRICES)
+    with pytest.warns(UserWarning, match="without this SpendCap"):
+        result = nested([outer], [inner], False)
+    assert result["messages"][-1].text == "done"
+    assert (outer.spent()["day"], inner.spent()["day"]) == pytest.approx((0.004, 0.01))
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_subagent_outside_the_cap_is_not_passed_over_in_silence(
+    tmp_path: Path, use_async: bool
+) -> None:
+    cap = SpendCap(tmp_path / "b.sqlite", usd_per_day=1, prices=PRICES)
+    with pytest.warns(UserWarning, match="without this SpendCap"):
+        nested([cap], [], use_async)

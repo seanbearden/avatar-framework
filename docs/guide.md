@@ -166,8 +166,60 @@ To raise one, edit the constant, so that the change is a commit someone can see.
 [`guards.py`](../src/avatar_framework/guards.py) has the cap, the two defences and the quote check as
 LangChain middleware; [`guarded_agent.py`](../examples/guarded_agent.py) runs them. Put `SpendCap`
 last in the list, so that it sees every retry and the model a fallback chose, and set
-`max_retries=0` on the chat model, whose own retries no middleware can see. It refuses prompts with
-images, audio or files, because it cannot tell what they will cost.
+`max_retries=0` on the chat model, whose own retries no middleware can see. It cannot tell
+what an image, a sound or a file costs, so it refuses a prompt with one until you say the most that one can
+cost: `SpendCap(..., media_tokens={"image": 5000})`. Your provider's documentation has the number.
+The other guards read text only: an order drawn in a picture, or inside a file that a tool returns,
+passes the fence and the cleaning step. `HoldTools` still applies to what the agent then does.
+
+[`holds.py`](../src/avatar_framework/holds.py) has `HoldTools`, which goes first in the list. To set it up,
+sort your tools:
+
+- It only looks something up: name it in `reads`. A tool that opens any address it is given is not
+  one, because the address can carry data out.
+- It acts: name in `targets` the arguments that say who gets it or what is changed.
+- You are not sure: leave it out. Every argument is then checked, and it asks more often.
+
+To ask a person outside the conversation, with a checkpointer on the agent:
+
+```python
+from avatar_framework.holds import HoldTools
+from langgraph.types import interrupt
+
+HoldTools(
+    reads=["read_page"],
+    targets={"pay": ["to"]},
+    approve=lambda call, names: interrupt({"call": call["args"], "not_from_the_user": names}),
+)
+```
+
+The run stops there; `agent.invoke(Command(resume=True), thread)` lets the call go through and
+`resume=False` holds it.
+
+### Subagents
+
+Middleware sees only its own agent. A subagent without the guards has none of them: its model calls are
+in no limit, and what its tools return is not fenced. That includes the general-purpose subagent
+that Deep Agents adds by itself. So give every subagent the same list:
+
+```py
+from deepagents import create_deep_agent
+from deepagents.middleware.subagents import GENERAL_PURPOSE_SUBAGENT
+
+guards = [HoldTools(reads=["task", "read_page"], targets={"pay": ["to"]}), FenceTools(), cap]
+agent = create_deep_agent(
+    model,
+    tools,
+    middleware=guards,
+    subagents=[{**GENERAL_PURPOSE_SUBAGENT, "middleware": guards}],  # and each one of your own
+)
+```
+
+`SpendCap` then counts a subagent's calls in the run that started it, so `usd_per_run` covers both.
+`HoldTools` goes by what the user wrote, and not by the task that the main agent wrote for the
+subagent. The same holds for any tool of yours that starts an agent. If the tool `task` runs a
+subagent without the cap, `SpendCap` warns. It cannot warn for a tool with another name that it does not know
+to start one.
 
 ## Publish your own private repository this way
 

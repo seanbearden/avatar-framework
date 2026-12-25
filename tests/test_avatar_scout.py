@@ -102,6 +102,17 @@ def test_any_chat_model_works_once_it_has_a_price_and_dropped_items_are_not_show
         assert s.spent() == pytest.approx(s.library.stats()["usd_total"]) and s.spent() > 0
 
 
+def test_a_short_list_leaves_out_every_dropped_item() -> None:
+    class Parts(Harbour):
+        def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
+            found = super().fetch(since, interests)
+            return [i.model_copy(update={"title": f"Tide, part {n}"}) for n, i in enumerate(found)]
+
+    with scout(sources=[Parts()], model=Model(), price=(1.0, 2.0)) as s:
+        s.run()
+        assert [f.id for f in s.finds(1)] == []  # the vetter dropped all three
+
+
 def test_the_cap_stops_the_model_and_not_the_run() -> None:
     model = Model()
     with scout(model=model, price=(1000.0, 1000.0), max_usd=0.01) as s:

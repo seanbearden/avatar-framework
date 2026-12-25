@@ -142,12 +142,14 @@ class TriageJudge:
         explore_share: float = 0.2,
         structured_method: str | None = "json_schema",
         guidance: str | None = None,
+        read_more: Any = None,
     ) -> None:
         self.ledger = ledger
         self.model_id = model_id
         self.max_output_tokens = max_output_tokens
         self.max_items = max_items
         self.explore_share = explore_share
+        self.read_more = read_more  # read_more.ReadMoreConfig, or None to stop at max_items
         # The model and prompt are part of the version: change either and the library is
         # re-judged next to the old scores, which is what makes the two comparable.
         self.system = system_prompt(guidance)
@@ -160,11 +162,30 @@ class TriageJudge:
     def judge(self, item: Item, interests: InterestModel) -> Judgement:
         prompt = build_prompt(item, interests)
         self.ledger.authorize(self.model_id, self.system + prompt, self.max_output_tokens)
+        return self.read(item, interests, prompt, self.ask(prompt))
+
+    # `judge` in its parts, for calls made side by side (turns.judge_together). Only `ask` may
+    # run outside the main thread: the others use the library, whose connection belongs to it.
+
+    def hold(self, prompt: str) -> float:
+        """Keep room under the caps for one call; give the answer to `ledger.release`."""
+        return self.ledger.hold(self.model_id, self.system + prompt, self.max_output_tokens)
+
+    def ask(self, prompt: str) -> Any:
         try:
-            result = self._chain.invoke([("system", self.system), ("human", prompt)])
+            return self._chain.invoke([("system", self.system), ("human", prompt)])
         except Exception as exc:
             raise JudgeError(f"{type(exc).__name__}: {exc}") from exc
 
+    def read(
+        self,
+        item: Item,
+        interests: InterestModel,
+        prompt: str,
+        result: Any,
+        purpose: str = "triage",
+    ) -> Judgement:
+        """Book what the call cost and turn its answer into a judgement."""
         tin, tout = billable(
             getattr(result.get("raw"), "usage_metadata", None),
             self.system + prompt,
@@ -174,7 +195,7 @@ class TriageJudge:
             model=self.model_id,
             input_tokens=tin,
             output_tokens=tout,
-            purpose="triage",
+            purpose=purpose,
             item_id=item.id,
         )
         parsed = result.get("parsed")

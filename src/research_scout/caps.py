@@ -105,6 +105,10 @@ PEERS_MAX_REQUESTS_PER_MINUTE = 30  # any one address, every route of the public
 PEERS_MAX_REQUESTS_PER_MINUTE_ALL = 300  # everyone together; a flood costs CPU, not bucket ops
 MCP_MAX_REQUESTS_PER_MINUTE = 30  # any one address at the connector's door
 MCP_MAX_REQUESTS_PER_MINUTE_ALL = 120
+# The page that waits for the owner's tap reloads every 3 seconds, 20 a minute. Counted by itself, so
+# that several open pages do not lock him out of the sign-in they wait for (2026-12-25).
+MCP_MAX_WAITS_PER_MINUTE = 120  # six pages open at once
+MCP_MAX_WAITS_PER_MINUTE_ALL = 240
 
 # The workshop (docs/workshop.md): pull requests to other people's projects from the avatar's
 # own account. Maintainers' attention is the scarce thing here, so the limits are on how often it

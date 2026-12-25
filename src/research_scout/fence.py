@@ -30,6 +30,14 @@ from collections.abc import Iterable
 INVISIBLE = re.compile(
     "[\U000e0000-\U000e007f\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069]"
 )
+# A message of the avatar's own that signs someone in or holds a key: /speaker link, and the links
+# of /video, /face, /contacts, /linkedin, /car, Schwab's sign-in and Gmail's forwarding question.
+_KEY = re.compile(
+    r"\bclient secret\b"
+    r"|https?://\S*?(?:/v/[\w-]{16}|/face/pair/|/contacts#|#k=|/authoriz(?:e|ation)\?|/mail/vf-"
+    r"|[?&](?:state|sig|token)=)",
+    re.I,
+)
 _APOSTROPHE = re.compile("[\u2018\u2019\u02bc]")
 TAG_BLOCK = re.compile("[\U000e0000-\U000e007f]")
 
@@ -121,3 +129,9 @@ def clean_text(text: str, limit: int) -> str:
     text = re.sub(r"(?<![\w`])@([A-Za-z0-9-]+)", r"\1", text)
     text = re.sub(r"https?://(?!github\.com/)[^\s)]+", "(link removed)", text)
     return text.strip()[:limit]
+
+
+def holds_key(text: str) -> bool:
+    """Whether a message holds a key or a link that signs someone in: not for a model, a history
+    or a screen in the room."""
+    return _KEY.search(text) is not None

@@ -40,13 +40,19 @@ class Parked(BaseModel):
 
 
 class Feed(BaseModel):
-    """An RSS or Atom feed to read. `official` marks a government or regulator feed."""
+    """An RSS or Atom feed to read. `official` marks a government or regulator feed.
+
+    `every_entry` gives its new entries triage places of their own (pipeline.py), for a feed
+    that is about one thing he asked to follow. `open_pages` lets the vetter read the page an
+    entry links to, for a feed whose entries are a line or two."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=r"^[a-z0-9-]+$")
     url: str = Field(pattern=r"^https://")
     official: bool = False
+    every_entry: bool = False
+    open_pages: bool = False
 
 
 class RegisterQuery(BaseModel):

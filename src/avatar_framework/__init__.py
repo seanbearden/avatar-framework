@@ -2,6 +2,7 @@
 
 from avatar_framework import Scout                    # scout.py
 from avatar_framework.guards import SpendCap, FenceTools   # guards.py, needs langchain
+from avatar_framework.holds import HoldTools                   # holds.py, needs langchain
 """
 
 from .scout import Find, Scout

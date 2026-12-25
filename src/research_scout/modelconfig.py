@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .allowance import AllowanceConfig
 from .held import HeldConfig
+from .read_more import ReadMoreConfig
 from .settings import load_yaml, validated
 
 ARENA_BASE_URL = "https://api.arena.ai"
@@ -67,6 +68,8 @@ class TriageConfig(ModelSpec):
     max_output_tokens: int = Field(default=1500, ge=256, le=8000)
     max_items_per_run: int = Field(default=150, ge=1, le=1000)
     explore_share: float = Field(default=0.2, ge=0.0, le=1.0)
+    # For a number of days, read what came in past max_items_per_run as well (read_more.py).
+    read_more: ReadMoreConfig = Field(default_factory=ReadMoreConfig)
 
 
 class VettingConfig(ModelSpec):
@@ -198,6 +201,7 @@ def build_triage(library: Any, cfg: ModelConfig) -> Any:
         explore_share=t.explore_share,
         structured_method="json_schema" if anthropic_format(t) else None,
         guidance=guidance,
+        read_more=t.read_more,
     )
 
 

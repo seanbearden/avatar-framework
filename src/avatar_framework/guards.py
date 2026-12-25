@@ -22,8 +22,11 @@ import re
 import sqlite3
 import time
 import uuid
+import warnings
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import closing
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
@@ -61,6 +64,18 @@ CACHE_WRITE_FACTOR = 2
 _CACHE_WRITES = ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
 
 
+@dataclass
+class _Run:
+    id: str
+    joined: bool = False
+
+
+# The runs that this code is inside of, one for each file of books, and which of them a subagent
+# has joined. A tool that starts another agent hands them down this way.
+_RUNS: ContextVar[dict[Path, _Run]] = ContextVar("spend_runs", default={})  # noqa: B039 - never changed
+_SUBAGENTS = "task"  # the tool with which Deep Agents starts one
+
+
 class SpendState(AgentState[Any]):
     spend_run: NotRequired[Annotated[str, PrivateStateAttr]]
 
@@ -75,8 +90,13 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
     keeps its worst case in the books: whether it was billed is not known.
 
     `prices` is {model name: (USD per million input tokens, per million output tokens)}. A model
-    with no price is an error, not free. A run is one `invoke`, resumed or not. Days and months
-    are UTC. On refusal the agent stops with a message that says so.
+    with no price is an error, not free. A run is one `invoke`, resumed or not, with the agents its
+    tools start. Those need a SpendCap on the same file too: middleware sees only its own agent's
+    calls. Days and months are UTC. On refusal the agent stops with a message that says so.
+
+    How many tokens an image or a file costs cannot be told from its size, so a prompt with one is
+    an error too, unless `media_tokens` says the most that one of its kind can cost your model:
+    `{"image": 5000, "file": 100_000}`. The kinds are image, audio, video, file, document and media.
 
     Put it last in `middleware`, so that it sees every retry and the model a fallback chose. It
     cannot see retries inside the chat model: set `max_retries=0` there. The prompt's size is an
@@ -94,6 +114,7 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
         usd_per_day: float | None = None,
         usd_per_month: float | None = None,
         prices: Mapping[str, tuple[float, float]] | None = None,
+        media_tokens: Mapping[str, int] | None = None,
         now: Callable[[], float] = time.time,
     ) -> None:
         super().__init__()
@@ -105,8 +126,13 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
             )
         if str(path) == ":memory:":
             raise ValueError("SpendCap needs a file: its books must outlive the process")
-        self.path = Path(path)
+        self.path = Path(path).resolve()
         self.prices = dict(prices or {})
+        self.media_tokens = dict(media_tokens or {})
+        if unknown := set(self.media_tokens) - set(_MEDIA):
+            raise ValueError(f"media_tokens: {unknown} not among {', '.join(_MEDIA)}")
+        if any(tokens <= 0 for tokens in self.media_tokens.values()):
+            raise ValueError("media_tokens: nothing is free, give a number above zero")
         self._now = now
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._open()) as db:
@@ -186,7 +212,8 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
         model = model_name(request.model)
         prices = self._price(model)
         worst = (
-            _prompt_tokens(request) * prices[0] + _output_limit(request) * prices[1]
+            _prompt_tokens(request, self.media_tokens) * prices[0]
+            + _output_limit(request) * prices[1]
         ) / 1_000_000
         run = str(request.state.get("spend_run") or "")
         return self._reserve(run, model, worst), prices
@@ -196,7 +223,53 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
             self._settle(row, usd)
 
     def before_agent(self, state: SpendState, runtime: Any) -> dict[str, Any]:
+        if outer := _RUNS.get().get(self.path):
+            outer.joined = True
+            return {"spend_run": outer.id}
         return {"spend_run": uuid.uuid4().hex}
+
+    def _enter(self, request: ToolCallRequest) -> _Run:
+        run = _Run(str(request.state.get("spend_run") or uuid.uuid4().hex))
+        _RUNS.set({**_RUNS.get(), self.path: run})
+        return run
+
+    def _check_joined(self, request: ToolCallRequest, run: _Run, result: Any) -> None:
+        if getattr(result, "status", "") == "error":  # it may not have started
+            return
+        if request.tool_call["name"] == _SUBAGENTS and not run.joined:
+            warnings.warn(
+                "a subagent ran without this SpendCap: what it spent is in no limit. Give the same "
+                "SpendCap to its `middleware`",
+                stacklevel=2,
+            )
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        before = _RUNS.get()
+        run = self._enter(request)
+        try:
+            result = handler(request)
+        finally:
+            _RUNS.set(before)
+        self._check_joined(request, run, result)
+        return result
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        before = _RUNS.get()
+        run = self._enter(request)
+        try:
+            result = await handler(request)
+        finally:
+            _RUNS.set(before)
+        self._check_joined(request, run, result)
+        return result
 
     def wrap_model_call(
         self, request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
@@ -247,23 +320,35 @@ def _output_limit(request: ModelRequest[Any]) -> int:
     return limit * int(getattr(request.model, "n", None) or 1)
 
 
-def _prompt_tokens(request: ModelRequest[Any]) -> int:
+def _prompt_tokens(request: ModelRequest[Any], media_tokens: Mapping[str, int]) -> int:
     """An estimate on the high side: 3 bytes a token, where English is nearer 4."""
     messages = [request.system_message, *request.messages]
-    size = 0
+    size = media = 0
     for m in messages:
         if m is None:
             continue
-        for block in m.content if isinstance(m.content, list) else []:
-            kind = str(block.get("type", "")) if isinstance(block, dict) else ""
-            if any(word in kind for word in _MEDIA):
-                raise ValueError(f"SpendCap cannot price a prompt with {kind} content")
-        size += len(_dump(m.content)) + len(_dump(getattr(m, "tool_calls", None) or "")) + 30
+        content = m.content
+        if isinstance(content, list):
+            text = []
+            for block in content:
+                kind = str(block.get("type", "")) if isinstance(block, dict) else ""
+                words = [word for word in _MEDIA if word in kind]
+                if not words:
+                    text.append(block)
+                elif known := [media_tokens[word] for word in words if word in media_tokens]:
+                    media += max(known)
+                else:
+                    raise ValueError(
+                        f"SpendCap cannot price a prompt with {kind} content. Say what one can cost "
+                        f"at most: media_tokens={{{words[0]!r}: tokens}}"
+                    )
+            content = text
+        size += len(_dump(content)) + len(_dump(getattr(m, "tool_calls", None) or "")) + 30
     for tool in request.tools:
         size += len(_dump(tool if isinstance(tool, dict) else convert_to_openai_tool(tool)))
     if request.response_format is not None:
         size += len(_dump(_schemas(request.response_format)))
-    return size // 3 + 1
+    return size // 3 + 1 + media
 
 
 def _schemas(response_format: Any) -> Any:
@@ -310,7 +395,7 @@ class FenceTools(AgentMiddleware[AgentState[Any], Any, Any]):
     that tried either trick gets a note saying so. `trusted` names tools whose results are left alone.
 
     This lowers the chance that a web page steers the agent. It does not end it: `CleanTools` does
-    more, and an agent that can do harm also needs limits on its tools.
+    more, and an agent that can do harm also needs limits on its tools (`HoldTools` in holds.py).
     """
 
     def __init__(self, *, trusted: Iterable[str] = ()) -> None:

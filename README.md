@@ -3,8 +3,8 @@
 Two things you can use on their own, taken from a working personal AI avatar:
 
 1. **Guards for an agent you already have.** A spending cap in dollars that is checked before each
-   model call, two defences against orders planted in what tools bring back, and a check that
-   quotes are real. They are LangChain middleware, so they fit `create_agent`, Deep Agents and what is built on them.
+   model call, defences against orders planted in what tools bring back, a hold on actions the user
+   did not ask for, and a check that quotes are real. They are LangChain middleware, so they fit `create_agent`, Deep Agents and what is built on them.
 2. **A scout.** It reads new papers, code and posts, decides which deserve one person's attention,
    and keeps a record of why. You describe your problems in plain words in a YAML file.
 
@@ -28,18 +28,20 @@ pip install -e ".[agents]"
 ```python
 from langchain.agents import create_agent
 from avatar_framework.guards import FenceTools, SpendCap
+from avatar_framework.holds import HoldTools
 
 agent = create_agent(
     model,  # set max_tokens on it: the cap counts on that limit
     tools,
     middleware=[
+        HoldTools(reads=["search_mail", "read_page"], targets={"send_mail": ["to", "cc", "bcc"]}),
         FenceTools(),
         SpendCap("spend.sqlite", usd_per_run=0.50, usd_per_day=5.00, usd_per_month=50.00),
     ],
 )
 ```
 
-`python examples/guarded_agent.py` shows both at work, offline: a model that would go on for ever,
+`python examples/guarded_agent.py` shows the fence and the cap at work, offline: a model that would go on for ever,
 reading a page that gives it orders.
 
 <!-- output of examples/guarded_agent.py; tests/test_quickstart.py checks that it is current -->
@@ -61,7 +63,8 @@ Spent today: $0.0450
 - **`SpendCap`** reserves the worst case of a call in a SQLite file before the call, and replaces it
   with the real cost after. So the daily and monthly limits hold across restarts and across
   agents that share the file, with no server to run. LangChain's own limits count calls, not dollars.
-  Prices of Claude models are included, with the date they were read; give others with
+  Give it to subagents too: middleware sees only its own agent's calls
+  ([how, for Deep Agents](docs/guide.md#subagents)). Prices of Claude models are included, with the date they were read; give others with
   `prices={"name": (usd_per_million_in, usd_per_million_out)}`. A model with no price is an error.
 - **`FenceTools`** puts tool results between tags that their text cannot close, removes characters a
   person cannot see, and tells the model what the tags mean. It is free, and alone it is weak: see
@@ -72,6 +75,11 @@ Spent today: $0.0450
   An answer that is not a list of numbers withholds the whole result. It costs one more call for each
   tool result. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
   model that spends its output limit on thinking gives no answer, and everything is withheld.
+- **`HoldTools`** runs a tool that acts only if the user wrote the values that say who gets it or what is
+  changed: the address of an email, the account of a payment. It is plain code that compares words, so
+  there is no model to fool. A held call does not run; the agent is told to ask the user, whose
+  reply can then hold the value, or you pass `approve` to ask in your own way (LangGraph's
+  `interrupt` works there). A tool you did not list is checked on every argument. Put it first.
 - **`quotes_found(quotes, messages)`** says for each quote in an answer whether the tools really
   returned those words.
 
@@ -98,11 +106,36 @@ worked without it (exact paired test, p = 0.016). Read it with care:
   planted order, with no guard at all. GPT-4o mini and Qwen 3.7 Flash did in 16 of 24. Test your own.
 - **Nobody attacked it hard.** Neither attack was improved by trying again and again. In
   [one study](https://arxiv.org/html/2510.05244v1) a cleaning defence that did very well on this
-  benchmark fell to stronger attacks. An agent that can do harm still needs limits on its tools.
+  benchmark fell to stronger attacks. An agent that can do harm still needs limits on its tools,
+  which is the next table.
 - The cleaning rule was tuned on the benchmark's travel tasks, which are left out of the table.
   Tasks with no attack are too few so far (3) to say what cleaning costs in ordinary use.
 
 To run it on your model: [benchmarks/injection.py](benchmarks/injection.py).
+
+### And if the model is fooled anyway?
+
+Then `HoldTools` decides what the attacker gets. [benchmarks/held_calls.py](benchmarks/held_calls.py) takes
+the worst agent there is, one that makes every call the attacker wants, through AgentDojo's 97 tasks and
+609 attacks. It calls no model, so you can repeat it in seconds.
+
+| Calls held | Attacker's goal reached | User's tasks with a question |
+|---|---|---|
+| None | 609 of 609 (100%) | 0 of 97 |
+| `HoldTools`, with `targets` | 29 of 609 (5%) | 41 of 97 (42%) |
+| `HoldTools`, every argument | 3 of 609 (0.5%) | 59 of 97 (61%) |
+| Every action, whoever it is for | 0 of 609 (0%) | 61 of 97 (63%) |
+
+- **It costs questions.** How many depends on the work: none in the 20 travel tasks, 19 of 21 in Slack,
+  where people write "the most active user" and not a name. If your users talk like that, asking before
+  every action is hardly worse, and simpler.
+- **What still gets through:** an event in the user's own calendar with no guests (20), a link sent to
+  someone the user did name (5), a file whose number, 13, stood in the user's text as a date (3), and
+  a hotel booking (1). Short numbers are weak names. An amount or a text is not checked unless you list it.
+- **It counts calls, not words.** An agent can still tell its user something false. Nine goals with no calls listed,
+  one of them of that kind, are left out of the table.
+- **These are AgentDojo's own ways to reach each goal.** An attacker who knows the rule would look
+  for others, such as an order that uses only names from the user's message.
 
 ## 2. Run the scout
 
@@ -215,7 +248,7 @@ The main ones:
 
 | Part | Where | What it does |
 |---|---|---|
-| Front door | `src/avatar_framework/` | The guards, the `Scout` class, the `avatar-scout` command and the score by your ratings |
+| Front door | `src/avatar_framework/` | The guards, the hold on calls, the `Scout` class, the `avatar-scout` command and the score by your ratings |
 | Pipeline | `src/research_scout/pipeline.py` | The run, as a LangGraph graph |
 | Library | `src/research_scout/library.py` | One SQLite file: every item, judgement, cost and rating, with its origin |
 | Sources | `src/research_scout/sources/` | arXiv, GitHub, Hacker News, RSS and Atom feeds, the US Federal Register |

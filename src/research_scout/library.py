@@ -555,17 +555,24 @@ class Library:
         ).fetchone()
         return int(row[0])
 
-    def failed_calls(self, purpose: str) -> dict[str, int]:
+    def first_seen_since(self, since: datetime) -> set[str]:
+        """The items the scout saw for the first time at or after `since`."""
+        at = since.astimezone(UTC).isoformat()
+        rows = self.db.execute("SELECT id FROM items WHERE first_seen >= ?", (at,))
+        return {r[0] for r in rows}
+
+    def failed_calls(self, purpose: str, *, judge: str | None = None) -> dict[str, int]:
         """Per item, the paid calls of a judge whose answer was never stored. A call that did not
-        get through costs nothing and is not counted: that is the provider's fault."""
+        get through costs nothing and is not counted: that is the provider's fault.
+        `judge` is the judge's name where its calls are booked under another purpose."""
         return {
             r["item_id"]: int(r["n"])
             for r in self.db.execute(
                 "SELECT c.item_id, COUNT(*) - (SELECT COUNT(*) FROM judgements j "
-                "WHERE j.item_id = c.item_id AND j.judge = c.purpose) AS n "
+                "WHERE j.item_id = c.item_id AND j.judge = ?) AS n "
                 "FROM costs c WHERE c.purpose = ? AND c.item_id IS NOT NULL "
                 "GROUP BY c.item_id HAVING n > 0",
-                (purpose,),
+                (judge or purpose, purpose),
             )
         }
 

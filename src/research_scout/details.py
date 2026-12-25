@@ -49,6 +49,7 @@ README_URL = REPO_URL + "/readme"
 README_CHARS = 12_000
 USER_AGENT = "research-scout/0.1"
 PEERS = "peers"  # peers.SOURCE; not imported, so this module loads without the peers lane
+FEEDS = "feeds"
 
 
 _GITHUB_REPO = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -420,6 +421,8 @@ class DetailFetcher:
     def __call__(self, item: Item) -> Evidence:
         is_repo = _repo(item) is not None
         if item.source == PEERS and not is_repo and arxiv_id(item) is None:
+            return read_page(item.url, self._client(), self._resolver) if self.pages else NONE
+        if item.source == FEEDS and item.extra.get("open_page"):
             return read_page(item.url, self._client(), self._resolver) if self.pages else NONE
         if item.id.startswith(HF_POST):
             return hf_post(item, self._client()) if self.pages else NONE

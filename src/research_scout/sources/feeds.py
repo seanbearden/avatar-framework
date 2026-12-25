@@ -29,6 +29,7 @@ from ..models import Item
 from .base import register
 
 ATOM = "{http://www.w3.org/2005/Atom}"
+CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -103,7 +104,7 @@ def parse_feed(xml_text: str, feed: Feed, skipped: list[int] | None = None) -> l
             (
                 it.findtext("title") or "",
                 (it.findtext("link") or "").strip(),
-                it.findtext("description") or "",
+                it.findtext("description") or it.findtext(CONTENT) or "",
                 it.findtext("pubDate") or it.findtext("{http://purl.org/dc/elements/1.1/}date"),
                 it.findtext("guid") or "",
             )
@@ -138,7 +139,8 @@ def parse_feed(xml_text: str, feed: Feed, skipped: list[int] | None = None) -> l
                 categories=[feed.name],
                 url=link,
                 published=published,
-                extra={"feed": feed.name, "official": feed.official},
+                extra={"feed": feed.name, "official": feed.official}
+                | ({"open_page": True} if feed.open_pages else {}),
             )
         )
     return items

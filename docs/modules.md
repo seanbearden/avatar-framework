@@ -11,6 +11,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`avatar_framework/chatmodel.py`](../src/avatar_framework/chatmodel.py) | What a cap has to know about a LangChain chat model: its name, and the most it may write. |
 | [`avatar_framework/cli.py`](../src/avatar_framework/cli.py) | avatar-scout init \| run \| finds \| rate \| score: the scout from a terminal, or from cron. |
 | [`avatar_framework/guards.py`](../src/avatar_framework/guards.py) | Guards for any LangChain or Deep Agents agent: a cap in dollars, two against planted orders, and a quote check. |
+| [`avatar_framework/holds.py`](../src/avatar_framework/holds.py) | Holds a tool call that acts on something the user never named. |
 | [`avatar_framework/quality.py`](../src/avatar_framework/quality.py) | How good the scout is, measured on its owner's ratings. |
 | [`avatar_framework/scout.py`](../src/avatar_framework/scout.py) | A scout in a few lines: what you care about in, the finds worth your time out. |
 
@@ -73,7 +74,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/judges/house_rules.py`](../src/research_scout/judges/house_rules.py) | The parts of the judges' fixed rules that say something about the owner himself. |
 | [`research_scout/judges/keyword.py`](../src/research_scout/judges/keyword.py) | Keyword judge: the free baseline every later judge has to beat. |
 | [`research_scout/judges/triage.py`](../src/research_scout/judges/triage.py) | Triage judge: a cheap model reads the title and abstract against the owner's stated problems. |
-| [`research_scout/judges/turns.py`](../src/research_scout/judges/turns.py) | Run one paid judge over items, one after the other, until it is done or has to stop. |
+| [`research_scout/judges/turns.py`](../src/research_scout/judges/turns.py) | Run one paid judge over items, one after the other or a few at once, until it is done or has to stop. |
 | [`research_scout/judges/vet.py`](../src/research_scout/judges/vet.py) | Vetting judge: a stronger model takes a second, sceptical look at what triage escalated. |
 | [`research_scout/ledger.py`](../src/research_scout/ledger.py) | Cost ledger with hard stops checked *before* each paid call. |
 | [`research_scout/library.py`](../src/research_scout/library.py) | The library: everything the scout has seen and every judgement made about it. |
@@ -90,6 +91,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/quotas.py`](../src/research_scout/quotas.py) | Per-source quotas: one noisy outsider must not starve a lane (docs/abuse.md). |
 | [`research_scout/quotes.py`](../src/research_scout/quotes.py) | Is a quoted passage really in the text? |
 | [`research_scout/ratings.py`](../src/research_scout/ratings.py) | Rating in Telegram: one tap under an item becomes a rating in the library. |
+| [`research_scout/read_more.py`](../src/research_scout/read_more.py) | Reading more: for a number of days, triage also reads what came in past its usual places. |
 | [`research_scout/records.py`](../src/research_scout/records.py) | Encrypted copies outside Google of the records that are not in the library. |
 | [`research_scout/replicas.py`](../src/research_scout/replicas.py) | Encrypted copies of the library outside Google: the private half of the memory layer. |
 | [`research_scout/retries.py`](../src/research_scout/retries.py) | What a retry is told, for the two loops that write code (skillsmith.py, workshop_agent.py). |
@@ -114,6 +116,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/huggingface.py`](../src/research_scout/sources/huggingface.py) | Hugging Face source: what its community picked out, made or wrote, read from its public Hub API. |
 | [`research_scout/stopbutton.py`](../src/research_scout/stopbutton.py) | The stop button on the owner's desk, and /stop on Telegram: the whole avatar stops (docs/stopbutton.md). |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
+| [`research_scout/taste.py`](../src/research_scout/taste.py) | What his useful ratings have in common: a second forecaster, tried beside the first. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |
 | [`research_scout/workshop.py`](../src/research_scout/workshop.py) | The avatar's workshop: small, disclosed pull requests to open-source projects in the owner's fields. |
 | [`research_scout/workshop_agent.py`](../src/research_scout/workshop_agent.py) | The fix loop: read an issue, change a few lines, prove it in the sandbox, review it, or give up. |

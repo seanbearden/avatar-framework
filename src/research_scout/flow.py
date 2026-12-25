@@ -40,6 +40,7 @@ from .library import Library, on_trial
 from .scoreboard import line as scoreboard_line
 from .shares import line as shares_line
 from .tailwag import line as forecast_line
+from .taste import line as taste_line
 
 DAY = timedelta(days=1)
 WEEK = timedelta(days=7)
@@ -270,6 +271,9 @@ def lines(lib: Library, now: datetime) -> list[str]:
     # How its own forecasts of his ratings have done against the base rate (tailwag.py).
     if forecasts := forecast_line(lib):
         out.append(f"- {forecasts}")
+    # A second forecaster, replayed on the same cards (taste.py).
+    if trial := taste_line(lib):
+        out.append(f"- {trial}")
     # What each lane did with the slots of his attention it took, last week (scoreboard.py).
     if board := scoreboard_line(lib, now):
         out.append(f"- {board}")

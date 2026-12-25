@@ -149,8 +149,10 @@ class Scout:
         out: dict[str, Find] = {}
         dropped: set[str] = set()
         for step in ("vet", "triage", *(j.name for j in self.judges)):
-            # Enough to fill the list whatever the steps before it have taken.
-            for item, j in self.library.top(step, limit=limit + len(out) + len(dropped)):
+            # All the vetter read (-1: no limit), so that nothing it dropped comes back below.
+            # Then enough to fill the list whatever the steps before have taken.
+            most = -1 if step == "vet" else limit + len(out) + len(dropped)
+            for item, j in self.library.top(step, limit=most):
                 p = j.payload
                 verdict = str(p.get("verdict") or "")
                 if verdict == "drop":

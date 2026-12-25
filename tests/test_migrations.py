@@ -325,7 +325,9 @@ def test_every_column_the_code_has_expectations_of_is_added_by_a_migration(
     for earlier, later in zip(states, states[1:], strict=False):
         old, new = state(earlier)[1], state(later)[1]
         added |= {(t, c) for t, (names, _) in old.items() for c in set(new[t][0]) - set(names)}
-    assert set(CODE_EXPECTS) <= added
+    # The public copy has no tables of the lanes that stay private.
+    here = set(state(states[-1])[1])
+    assert {(t, c) for t, c in CODE_EXPECTS if t in here} <= added
 
 
 # ---- a migration that does not finish ----------------------------------------------------

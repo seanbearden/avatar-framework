@@ -58,6 +58,22 @@ def auc_null_se(n_pos: int, n_neg: int) -> float | None:
     return math.sqrt((n_pos + n_neg + 1) / (12 * n_pos * n_neg))
 
 
+def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion (95% by default).
+
+    Inverts the normal test |p_hat - p| <= z * sqrt(p(1-p)/n) for p, which keeps the interval
+    inside [0, 1] and behaves at p_hat = 0 or 1, where the plain p_hat +/- z*se interval
+    collapses to a point.
+    """
+    if n == 0:
+        return 0.0, 1.0
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 @dataclass(frozen=True)
 class Comparison:
     n_common: int

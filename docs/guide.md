@@ -130,6 +130,10 @@ Tell it what you thought of a find. Your ratings are what a new model is measure
 library.add_feedback("harbour-news:1", "useful")  # or not_useful, knew_it, wrong
 ```
 
+`avatar_framework.quality.measure(library)` turns the ratings into three numbers with their 95%
+intervals: how many finds were useful, how many of the items left out were, and whether a higher
+score means a better find. Each counts as it stood when you rated it.
+
 ## Use a language model
 
 `Scout(..., model=...)` takes a name or any LangChain chat model that can give structured output.
@@ -159,7 +163,7 @@ To raise one, edit the constant, so that the change is a commit someone can see.
 
 ## Guard another agent
 
-[`guards.py`](../src/avatar_framework/guards.py) has the cap, the fence and the quote check as
+[`guards.py`](../src/avatar_framework/guards.py) has the cap, the two defences and the quote check as
 LangChain middleware; [`guarded_agent.py`](../examples/guarded_agent.py) runs them. Put `SpendCap`
 last in the list, so that it sees every retry and the model a fallback chose, and set
 `max_retries=0` on the chat model, whose own retries no middleware can see. It refuses prompts with

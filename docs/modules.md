@@ -9,8 +9,9 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`avatar_framework/__init__.py`](../src/avatar_framework/__init__.py) | The front door of the framework: a scout to run, and guards for an agent you already have. |
 | [`avatar_framework/__main__.py`](../src/avatar_framework/__main__.py) | python -m avatar_framework: the same as the avatar-scout command. |
 | [`avatar_framework/chatmodel.py`](../src/avatar_framework/chatmodel.py) | What a cap has to know about a LangChain chat model: its name, and the most it may write. |
-| [`avatar_framework/cli.py`](../src/avatar_framework/cli.py) | avatar-scout init \| run \| finds \| rate: the scout from a terminal, or from cron. |
-| [`avatar_framework/guards.py`](../src/avatar_framework/guards.py) | Guards for any LangChain or Deep Agents agent: a cap in dollars, a fence, a quote check. |
+| [`avatar_framework/cli.py`](../src/avatar_framework/cli.py) | avatar-scout init \| run \| finds \| rate \| score: the scout from a terminal, or from cron. |
+| [`avatar_framework/guards.py`](../src/avatar_framework/guards.py) | Guards for any LangChain or Deep Agents agent: a cap in dollars, two against planted orders, and a quote check. |
+| [`avatar_framework/quality.py`](../src/avatar_framework/quality.py) | How good the scout is, measured on its owner's ratings. |
 | [`avatar_framework/scout.py`](../src/avatar_framework/scout.py) | A scout in a few lines: what you care about in, the finds worth your time out. |
 
 ## lifeboat
@@ -29,11 +30,13 @@ Generated from the first sentence of each file. Files named there that you canno
 | File | What it is |
 |---|---|
 | [`public_layer/__init__.py`](../src/public_layer/__init__.py) | The public layer: a generic copy of the avatar's framework that it can publish itself. |
-| [`public_layer/cli.py`](../src/public_layer/cli.py) | public-layer export \| check \| publish (docs/public-layer.md). |
+| [`public_layer/cli.py`](../src/public_layer/cli.py) | public-layer export \| check \| publish \| pypi (docs/public-layer.md). |
 | [`public_layer/export.py`](../src/public_layer/export.py) | Build the public copy of the framework into a directory, and say what was left out and why. |
 | [`public_layer/gitleaks.py`](../src/public_layer/gitleaks.py) | gitleaks as a second, independent scanner over the public copy (docs/public-layer.md). |
+| [`public_layer/history.py`](../src/public_layer/history.py) | Everything the public repository has ever shown, checked by today's rules and private terms. |
 | [`public_layer/leakcheck.py`](../src/public_layer/leakcheck.py) | Find anything private in text or in a tree. |
 | [`public_layer/publish.py`](../src/public_layer/publish.py) | Push the public copy to its repository, as the avatar's own account. |
+| [`public_layer/pypi.py`](../src/public_layer/pypi.py) | The public copy as a package on PyPI: what differs from the copy, and whether it is new. |
 
 ## research_scout
 
@@ -108,6 +111,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/feeds.py`](../src/research_scout/sources/feeds.py) | Feed source: RSS 2.0 and Atom feeds named in the interest model. |
 | [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found three ways. |
 | [`research_scout/sources/hackernews.py`](../src/research_scout/sources/hackernews.py) | Hacker News source: where new tools are shown before they are mainstream. |
+| [`research_scout/stopbutton.py`](../src/research_scout/stopbutton.py) | The stop button on the owner's desk, and /stop on Telegram: the whole avatar stops (docs/stopbutton.md). |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |
 | [`research_scout/workshop.py`](../src/research_scout/workshop.py) | The avatar's workshop: small, disclosed pull requests to open-source projects in the owner's fields. |

@@ -24,7 +24,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from public_layer import gitleaks
-from public_layer.leakcheck import Checker, Finding, harvest_config, harvest_env, walk
+from public_layer.leakcheck import (
+    Checker,
+    Finding,
+    harvest_config,
+    harvest_env,
+    harvest_names,
+    walk,
+)
 
 CONFIG = "config/public_layer.yaml"
 
@@ -55,6 +62,7 @@ class LayerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     publish: bool = False
+    pypi: bool = False  # also release the copy as a package (pypi.py)
     destination: Destination
     include: list[str]
     exclude: list[str] = []
@@ -68,8 +76,15 @@ class LayerConfig(BaseModel):
     terms: list[str] = []
     harvest: list[str] = []
     harvest_skip: list[str] = []
+    # Files of which the short values count too (names of people, places and devices), and patterns
+    # for the values among them that say nothing about anyone.
+    harvest_names: list[str] = []
+    names_fine: list[str] = []
     term_env: list[str] = []
     allow: list[str] = []
+    # Versions of files that are in the public history for good and were looked at: the first 12
+    # characters of git's name for the version -> why it may stay (history.py).
+    history_accepted: dict[str, str] = {}
     # The second scanner (gitleaks.py). PUBLIC_LAYER_GITLEAKS=required can tighten this at run
     # time (the workflow sets it); nothing can loosen it.
     gitleaks: Literal["required", "if-present", "off"] = "if-present"
@@ -88,6 +103,7 @@ class Report:
     dropped: dict[str, list[str]] = field(default_factory=dict)  # path -> reasons
     gate: list[Finding] = field(default_factory=list)  # findings in the finished tree
     missing_required: list[str] = field(default_factory=list)
+    unset: list[str] = field(default_factory=list)  # term_env variables that gave no terms
 
     @property
     def blocked(self) -> bool:
@@ -100,6 +116,7 @@ class Report:
             "dropped": self.dropped,
             "gate": [f.as_dict() for f in self.gate],
             "missing_required": self.missing_required,
+            "unset": self.unset,
         }
 
     def summary(self) -> str:
@@ -111,6 +128,7 @@ class Report:
             lines.append(f"  gate: {f.path}:{f.line} {f.rule}")
         for p in self.missing_required:
             lines.append(f"  required file left out: {p} ({', '.join(self.dropped.get(p, []))})")
+        lines += [f"  note: {v} is empty, so no private word came from it" for v in self.unset]
         return "\n".join(lines)
 
 
@@ -161,7 +179,12 @@ def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None)
             and not _match(p.relative_to(root).as_posix(), cfg.harvest_skip)
         }
     )
-    private = harvest_config(sources) | harvest_env(cfg.term_env, env)
+    named = sorted({p for g in cfg.harvest_names for p in root.glob(g) if p.is_file()})
+    private = (
+        harvest_config(sources)
+        | harvest_names(named, cfg.names_fine)
+        | harvest_env(cfg.term_env, env)
+    )
     terms = set(cfg.terms) | private | rewritten_terms(private, cfg.rewrites)
     mode = gitleaks_mode(cfg, env)
     return Checker(terms, allow=cfg.allow, second=lambda tree: gitleaks.scan(tree, mode))
@@ -291,7 +314,7 @@ SOFTWARE.
 PYPROJECT = """[project]
 name = "{name}"
 version = "0.1.0"
-description = "Generic framework of an autonomous research avatar (generated copy)."
+description = {description}
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = {dependencies}
@@ -393,6 +416,7 @@ def generated(cfg: LayerConfig, files: dict[str, str], year: int, root: Path) ->
         ),
         "pyproject.toml": PYPROJECT.format(
             name=name,
+            description=json.dumps(" ".join(cfg.destination.description.split())),
             dependencies=json.dumps(dependencies),
             extras="\n".join(f"{k} = {json.dumps(v)}" for k, v in extras.items()),
             scripts="\n".join(f"{k} = {json.dumps(v)}" for k, v in cfg.package.scripts.items()),
@@ -431,7 +455,7 @@ def build(
     year: int = 2026,
 ) -> Report:
     checker = checker_for(root, cfg, env)
-    report = Report()
+    report = Report(unset=[v for v in cfg.term_env if not harvest_env([v], env)])
     texts: dict[str, str] = {}
     for rel in candidates(root, cfg):
         path = root / rel

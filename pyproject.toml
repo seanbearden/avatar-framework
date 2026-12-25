@@ -1,10 +1,10 @@
 [project]
 name = "avatar-framework"
 version = "0.1.0"
-description = "Generic framework of an autonomous research avatar (generated copy)."
+description = "Spending caps in dollars and prompt-injection guards for LangChain agents, and a research scout that keeps a vetted library. Taken from a working personal AI avatar."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27", "pydantic>=2.6", "pyyaml>=6.0", "langgraph>=1.3,<2", "a2a-sdk>=1.4,<2"]
+dependencies = ["httpx>=0.27", "pydantic>=2.6", "pyyaml>=6.0", "langgraph>=1.3,<2"]
 
 [project.optional-dependencies]
 agents = ["langchain>=1.7,<2"]
@@ -12,10 +12,11 @@ claude = ["langchain-anthropic>=1.9,<2"]
 vertex = ["langchain-google-vertexai>=3.3,<4"]
 papers = ["pypdf>=5"]
 images = ["pillow>=10.4"]
+peers = ["a2a-sdk>=1.4,<2"]
 memory = ["cryptography>=43", "pyrage>=1.2", "boto3>=1.34"]
 gcp = ["google-cloud-storage>=2.18", "google-cloud-bigquery>=3.25"]
 voice = ["numpy>=1.26", "onnxruntime>=1.18"]
-dev = ["pytest>=8", "ruff>=0.13.3", "cryptography>=43", "pyrage>=1.2", "langchain>=1.7,<2"]
+dev = ["pytest>=8", "ruff>=0.13.3", "cryptography>=43", "pyrage>=1.2", "langchain>=1.7,<2", "a2a-sdk>=1.4,<2", "build>=1.2"]
 
 [project.scripts]
 avatar-scout = "avatar_framework.cli:main"

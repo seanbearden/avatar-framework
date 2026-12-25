@@ -37,6 +37,7 @@ from . import caps
 from . import workshop_talk as talk
 from .clock import utc_iso
 from .errtext import error_text
+from .evaluate import wilson
 from .failkind import classify
 from .library import Library
 from .modelconfig import ModelSpec
@@ -227,16 +228,6 @@ def save_verdict(lib: Library, repo: str, v: Verdict, now: datetime) -> None:
 
 
 # ---- the reward -------------------------------------------------------------------------
-
-
-def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    if n == 0:
-        return 0.0, 1.0
-    p = k / n
-    d = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / d
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return max(0.0, c - h), min(1.0, c + h)
 
 
 def scoreboard(lib: Library) -> dict[str, Any]:

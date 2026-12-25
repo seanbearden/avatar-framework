@@ -169,6 +169,14 @@ def test_from_nothing_to_a_rated_find(here: Path, capsys: pytest.CaptureFixture[
     assert cli.main(["finds"]) == 0
     with Scout("interests.yaml") as s:
         assert s.library.labels() == {"harbour:0": True}
+    capsys.readouterr()
+    assert cli.main(["finds", "--left-out", "5"]) == 0
+    drawn = capsys.readouterr().out
+    assert "Bread" in drawn and "Tide" not in drawn  # the one that matched nothing
+    assert cli.main(["rate", "harbour:2", "not_useful"]) == 0
+    assert cli.main(["score"]) == 0
+    out = capsys.readouterr().out
+    assert "Finds: 1 of 1" in out and "Left out: 0 of 1" in out and "Too early" in out
 
 
 @pytest.mark.parametrize(

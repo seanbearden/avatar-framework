@@ -33,6 +33,7 @@ from research_scout.pipeline import run_scout
 from research_scout.sources import SOURCES, Source
 
 from .chatmodel import model_name, output_limit
+from .quality import Quality, left_out, measure
 
 TRIAGE_OUTPUT = 1500
 VET_OUTPUT = 2500
@@ -170,6 +171,15 @@ class Scout:
         `research_scout.promote` measures a new model against."""
         self.library.add_feedback(item_id, kind)
 
+    def quality(self) -> Quality:
+        """How good the finds have been by your ratings, with how sure that is (quality.py)."""
+        return measure(self.library)
+
+    def left_out(self, n: int = 10) -> list[Item]:
+        """`n` random items it judged and did not show. Rate them too: only that says what it
+        misses."""
+        return left_out(self.library, n)
+
     def spent(self) -> float:
         """USD in the ledger, over every run of this library."""
         return float(self.library.stats()["usd_total"])
@@ -212,7 +222,9 @@ def _model(model: Any, max_output: int) -> _Model:
     try:
         from langchain.chat_models import init_chat_model
     except ImportError as exc:
-        raise RuntimeError('this model needs langchain: pip install -e ".[agents]"') from exc
+        raise RuntimeError(
+            'this model needs langchain: pip install "avatar-framework[agents]"'
+        ) from exc
     # No retries: a failed call is skipped, so one bad item cannot multiply what is spent.
     chat = init_chat_model(model, max_tokens=max_output, max_retries=0)
     if output_limit(chat) is None and hasattr(chat, "num_predict"):  # Ollama's own name for it

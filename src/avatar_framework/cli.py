@@ -1,4 +1,4 @@
-"""avatar-scout init | run | finds | rate: the scout from a terminal, or from cron."""
+"""avatar-scout init | run | finds | rate | score: the scout from a terminal, or from cron."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 from research_scout.library import FEEDBACK_KINDS
 from research_scout.modelconfig import gateway_misroute
 
+from .quality import lines
 from .scout import Scout
 
 
@@ -45,6 +46,17 @@ def show(scout: Scout, limit: int) -> None:
         print(f"      rate it: avatar-scout rate {f.id} useful")
 
 
+def show_left_out(scout: Scout, n: int) -> None:
+    items = scout.left_out(n)
+    print("Drawn at random from what it left out. Rate each one, then: avatar-scout score")
+    for item in items:
+        print(
+            f"\n{item.title}\n      {item.url}\n      rate it: avatar-scout rate {item.id} useful"
+        )
+    if not items:
+        print("\nNothing: every item it judged is a find, or rated.")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="avatar-scout", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -68,7 +80,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--items", type=int, default=10, help="with --model: how many it reads")
     run.add_argument("--max-usd", type=float, default=0.25, help="with --model: stop before this")
 
-    sub.add_parser("finds", parents=[shared], help="show the best finds again")
+    finds = sub.add_parser("finds", parents=[shared], help="show the best finds again")
+    finds.add_argument(
+        "--left-out", type=int, metavar="N", help="N random items it left out, to rate as well"
+    )
+    sub.add_parser("score", parents=[shared], help="how good its finds are, by your ratings")
 
     rate = sub.add_parser("rate", parents=[shared], help="say what a find was worth")
     rate.add_argument("id")
@@ -114,7 +130,12 @@ def main(argv: list[str] | None = None) -> int:
             show(scout, args.limit)
             # Every source failing is a failed run, for the scheduler that started it.
             return 1 if result["errors"] and not result["counts"] else 0
-        show(scout, args.limit)
+        if args.command == "score":
+            print("\n".join(lines(scout.quality())))
+        elif args.left_out:
+            show_left_out(scout, args.left_out)
+        else:
+            show(scout, args.limit)
     return 0
 
 

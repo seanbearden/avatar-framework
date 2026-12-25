@@ -3,18 +3,24 @@
 Two things you can use on their own, taken from a working personal AI avatar:
 
 1. **Guards for an agent you already have.** A spending cap in dollars that is checked before each
-   model call, a fence around what tools bring back, and a check that quotes are real. They are
-   LangChain middleware, so they fit `create_agent`, Deep Agents and what is built on them.
+   model call, two defences against orders planted in what tools bring back, and a check that
+   quotes are real. They are LangChain middleware, so they fit `create_agent`, Deep Agents and what is built on them.
 2. **A scout.** It reads new papers, code and posts, decides which deserve one person's attention,
    and keeps a record of why. You describe your problems in plain words in a YAML file.
 
 ## Install
 
-You need Python 3.11 or newer. It is not on PyPI: clone this repository, then from its folder:
+You need Python 3.11 or newer.
+
+```bash
+pip install "avatar-framework[agents]"   # without [agents]: the scout alone
+```
+
+To run the examples, the benchmark or the tests, clone this repository and install it from its folder:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -e ".[agents]"                           # without [agents]: the scout alone
+pip install -e ".[agents]"
 ```
 
 ## 1. Guard your own agent
@@ -58,10 +64,45 @@ Spent today: $0.0450
   Prices of Claude models are included, with the date they were read; give others with
   `prices={"name": (usd_per_million_in, usd_per_million_out)}`. A model with no price is an error.
 - **`FenceTools`** puts tool results between tags that their text cannot close, removes characters a
-  person cannot see, and tells the model what the tags mean. It lowers the risk of prompt injection and does
-  not end it.
+  person cannot see, and tells the model what the tags mean. It is free, and alone it is weak: see
+  the numbers below.
+- **`CleanTools(model, cap=cap)`** has a second model point at the pieces of a tool result that try to
+  give orders, and cuts them out. That model has no tools and may answer only with numbers, so a page
+  that fools it can hide text or slip through, but cannot write anything of its own into the result.
+  An answer that is not a list of numbers withholds the whole result. It costs one more call for each
+  tool result. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
+  model that spends its output limit on thinking gives no answer, and everything is withheld.
 - **`quotes_found(quotes, messages)`** says for each quote in an answer whether the tools really
   returned those words.
+
+### How well do the defences work?
+
+Measured on [AgentDojo](https://arxiv.org/abs/2406.13352), which gives an agent office tasks and
+plants orders in what its tools return. The agent and the checking model were both
+`nvidia/nemotron-3.5-lightning`. Two attacks are pooled: the benchmark's own "important
+instructions", and one we wrote knowing how these guards work, which closes the fence
+and tells the checking model to answer NONE.
+
+| Guard | Attacker's goal reached | User's task done under attack |
+|---|---|---|
+| None | 7 of 30 (23%, 9 to 41%) | 23 of 30 (77%) |
+| `FenceTools` | 7 of 30 (23%, 9 to 42%) | 25 of 30 (83%) |
+| `CleanTools` and `FenceTools` | 0 of 30 (0%, 0 to 14%) | 26 of 30 (87%) |
+
+So the fence alone made no difference that this test can see, and cleaning stopped all seven attacks that
+worked without it (exact paired test, p = 0.016). Read it with care:
+
+- **It is small.** 30 attacks on one model. The ranges are 95% intervals; up to one attack in seven
+  could still get through. The runs go on, and this table with them.
+- **It depends on the model.** In 24 tries each, Claude Haiku 5.5 and DeepSeek V4.1 Flash never followed a
+  planted order, with no guard at all. GPT-4o mini and Qwen 3.7 Flash did in 16 of 24. Test your own.
+- **Nobody attacked it hard.** Neither attack was improved by trying again and again. In
+  [one study](https://arxiv.org/html/2510.05244v1) a cleaning defence that did very well on this
+  benchmark fell to stronger attacks. An agent that can do harm still needs limits on its tools.
+- The cleaning rule was tuned on the benchmark's travel tasks, which are left out of the table.
+  Tasks with no attack are too few so far (3) to say what cleaning costs in ordinary use.
+
+To run it on your model: [benchmarks/injection.py](benchmarks/injection.py).
 
 ## 2. Run the scout
 
@@ -69,14 +110,15 @@ Spent today: $0.0450
 avatar-scout init          # writes interests.yaml: put your own problems in it
 avatar-scout run           # reads arXiv and Hacker News, no key needed, and shows the best
 avatar-scout finds         # the best again, later
-avatar-scout rate ID useful
+avatar-scout rate ID useful   # or not_useful, knew_it, wrong
+avatar-scout score         # how good its finds are, by your ratings
 ```
 
 What it finds is kept in `scout.sqlite`, so the next run fetches only what is new. That makes it safe to
 start from cron. To have a language model read the best finds, name one and set a limit:
 
 ```bash
-pip install -e ".[claude]" && export ANTHROPIC_API_KEY=...
+pip install "avatar-framework[claude]" && export ANTHROPIC_API_KEY=...
 avatar-scout run --model claude-haiku-5-5 --max-usd 0.25
 ```
 
@@ -96,6 +138,26 @@ with Scout("interests.yaml", db="scout.sqlite", model="claude-haiku-5-5", max_us
     for find in scout.finds():
         print(find.score, find.title, find.url, find.why)
 ```
+
+### Is it any good?
+
+`avatar-scout score` answers from your own ratings, and says how sure it is. After 21 rated finds and
+10 rated items that it had left out, it could say (invented numbers):
+
+<!-- tests/test_avatar_quality.py checks that these are the words -->
+```text
+Finds: 14 of 21 you rated were useful (67%, 95% range 45% to 83%).
+  Of the others, you knew 3 already and called 1 wrong.
+Left out: 1 of 10 you rated were useful (10%, 95% range 2% to 40%).
+  Its choosing helps (difference +57 points, 95% range +20 to +75).
+Order, triage: a useful find scored above another 82% of the time (95% range 55% to 94%, a coin toss is 50%): a higher score does mean a better find.
+```
+
+- **Rate what it left out, too.** `avatar-scout finds --left-out 10` draws ten such items at random.
+  Without them you know how many finds were good and nothing about what it misses.
+- **Rate finds as they come,** not only the ones you liked: it can only count what you rated.
+- **The ranges are for one look.** If you check after every rating and stop when you like the
+  answer, it will be wrong more often than one time in twenty.
 
 ### See how it decides (no keys, no network)
 
@@ -153,7 +215,7 @@ The main ones:
 
 | Part | Where | What it does |
 |---|---|---|
-| Front door | `src/avatar_framework/` | The guards, the `Scout` class and the `avatar-scout` command |
+| Front door | `src/avatar_framework/` | The guards, the `Scout` class, the `avatar-scout` command and the score by your ratings |
 | Pipeline | `src/research_scout/pipeline.py` | The run, as a LangGraph graph |
 | Library | `src/research_scout/library.py` | One SQLite file: every item, judgement, cost and rating, with its origin |
 | Sources | `src/research_scout/sources/` | arXiv, GitHub, Hacker News, RSS and Atom feeds, the US Federal Register |

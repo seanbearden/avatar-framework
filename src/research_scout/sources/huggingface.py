@@ -18,12 +18,15 @@ model's name is skipped; the original is what there is to read about. The start 
 comes along in `extra["readme"]` for the first reader.
 
 No key. Without one the Hub allows an address 500 API calls in five minutes, and a run makes
-about a dozen. Upvotes and likes are a weak popularity signal, not evidence of merit: they decide
-what is read, never a score.
+about a dozen. Cloud Run shares its addresses with strangers, so the count can be used up before
+the first call. The refusal says when the count starts again: once a run, the source waits for
+that and asks again. Upvotes and likes are a weak popularity signal, not evidence of merit: they
+decide what is read, never a score.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -41,6 +44,8 @@ HUB = "https://huggingface.co"
 KINDS = ("models", "datasets", "spaces")
 PAGE = 100
 PAUSE_S = 0.5
+MAX_WAIT_S = 300.0  # the Hub counts calls in windows of five minutes
+_RESET = re.compile(r"\bt=(\d{1,4})\b")  # RateLimit: "api";r=0;t=71
 # A paper collects its upvotes over a few days, so the days before are read again.
 PAPER_DAYS = 4
 MAX_PAPER_DAYS = 14  # after an outage: no further back than this
@@ -142,9 +147,10 @@ class HuggingFaceSource:
         self.warnings: dict[str, str] = {}
         self.notes: dict[str, str] = {}  # read, but imperfectly; not a failure
         self._skipped: list[int] = []
+        self._waited = False  # a run waits for the Hub's next window once
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
-        self.warnings, self.notes, self._skipped = {}, {}, []
+        self.warnings, self.notes, self._skipped, self._waited = {}, {}, [], False
         want = interests.huggingface
         if want is None:
             return []
@@ -180,6 +186,11 @@ class HuggingFaceSource:
     def _get(self, http: httpx.Client, path: str, **params: str | int) -> Any:
         self._sleep(PAUSE_S)
         resp = http.get(f"{HUB}/api/{path}", params=params)
+        reset = _RESET.search(resp.headers.get("ratelimit", ""))
+        if resp.status_code == 429 and reset and not self._waited:
+            self._waited = True
+            self._sleep(min(int(reset[1]) + 1.0, MAX_WAIT_S))
+            resp = http.get(f"{HUB}/api/{path}", params=params)
         resp.raise_for_status()
         return resp.json()
 

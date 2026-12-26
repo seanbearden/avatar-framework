@@ -1,0 +1,131 @@
+[
+  {
+    "number": 101,
+    "title": "Improve the scout loop",
+    "body": "Adds a retry to the daily scout and explains it.\n\n<!-- template comment -->\n\nMore detail about the change.",
+    "merged_at": "2026-12-21T10:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/101-scout-loop"},
+    "files": [
+      {
+        "filename": "src/research_scout/job.py",
+        "patch": "@@ -1,2 +1,3 @@\n def run():\n+    retry()\n     pass\n"
+      },
+      {
+        "filename": "tests/test_research_scout.py",
+        "patch": "@@ -1,2 +1,3 @@\n def test_run():\n+    assert retry()\n     pass\n"
+      }
+    ]
+  },
+  {
+    "number": 102,
+    "title": "Chat answers faster",
+    "body": "Caches the chat reply path.",
+    "merged_at": "2026-12-21T11:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/102-chat-cache"},
+    "files": [
+      {
+        "filename": "src/research_scout/chat_serve.py",
+        "patch": "@@ -1,2 +1,3 @@\n def answer():\n+    return cache.get()\n     pass\n"
+      },
+      {"filename": "config/chat.yaml", "patch": "@@ -1 +1 @@\n-timeout: 10\n+timeout: 5\n"}
+    ]
+  },
+  {
+    "number": 103,
+    "title": "Phone keeps a message",
+    "body": "Stores missed call messages.",
+    "merged_at": "2026-12-21T12:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/103-phone-message"},
+    "files": [
+      {
+        "filename": "src/research_scout/phone.py",
+        "patch": "@@ -1,2 +1,3 @@\n def call():\n+    save_message()\n     pass\n"
+      },
+      {
+        "filename": "src/research_scout/phone_static/index.html",
+        "patch": "@@ -1 +1 @@\n-<p>hello</p>\n+<p>hello again</p>\n"
+      }
+    ]
+  },
+  {
+    "number": 104,
+    "title": "Mail lane sorts offers",
+    "body": "Groups offer mail by sender.",
+    "merged_at": "2026-12-22T09:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/104-mail-sort"},
+    "files": [
+      {
+        "filename": "src/research_scout/mail.py",
+        "patch": "@@ -1,2 +1,3 @@\n def read():\n+    sort_by_sender()\n     pass\n"
+      },
+      {
+        "filename": "tests/test_mail.py",
+        "patch": "@@ -1,2 +1,3 @@\n def test_read():\n+    assert sorted_mail()\n     pass\n"
+      }
+    ]
+  },
+  {
+    "number": 105,
+    "title": "Add the new Cloud Run service and its IAM",
+    "body": "Terraform for a new service.",
+    "merged_at": "2026-12-22T10:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/105-new-service"},
+    "files": [
+      {
+        "filename": "infra/example.tf",
+        "patch": "@@ -0,0 +1,12 @@\n+resource \"google_cloud_run_v2_service\" \"example\" {\n+  name = \"example\"\n+}\n+resource \"google_service_account_iam_member\" \"example\" {\n+  role   = \"roles/run.invoker\"\n+  member = \"serviceAccount:example@example.com\"\n+}\n"
+      }
+    ]
+  },
+  {
+    "number": 106,
+    "title": "Add a storage bucket",
+    "body": "No IAM or service change.",
+    "merged_at": "2026-12-22T11:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/106-bucket"},
+    "files": [
+      {
+        "filename": "infra/storage.tf",
+        "patch": "@@ -0,0 +1,4 @@\n+resource \"google_storage_bucket\" \"archive\" {\n+  name = \"archive\"\n+}\n"
+      }
+    ]
+  },
+  {
+    "number": 107,
+    "title": "Chat on the new service",
+    "body": "Touches the chat service and Terraform.",
+    "merged_at": "2026-12-22T12:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/107-chat-service"},
+    "files": [
+      {
+        "filename": "src/research_scout/chat.py",
+        "patch": "@@ -1,2 +1,3 @@\n def reply():\n+    use_new_service()\n     pass\n"
+      },
+      {
+        "filename": "infra/chat.tf",
+        "patch": "@@ -0,0 +1,6 @@\n+resource \"google_cloud_run_v2_service\" \"chat\" {\n+  name = \"chat\"\n+}\n"
+      }
+    ]
+  },
+  {
+    "number": 108,
+    "title": "Docs with markers",
+    "body": "Some words\n<!-- collector-summary:start -->\nold\n<!-- collector-summary:end -->\nmore words",
+    "merged_at": "2026-12-22T13:00:00Z",
+    "base": {"ref": "collector"},
+    "head": {"ref": "avatar-dev/108-docs"},
+    "files": [
+      {
+        "filename": "README.md",
+        "patch": "@@ -1 +1 @@\n-old\n+new\n"
+      }
+    ]
+  }
+]

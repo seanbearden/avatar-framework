@@ -51,6 +51,7 @@ LEADERBOARD_URL = "https://datasets-server.huggingface.co/filter"
 LEADERBOARD_DATASET = "lmarena-ai/leaderboard-dataset"
 OPENROUTER = "https://openrouter.ai/api/v1"
 PREFIX = "openrouter/"
+FREE_CALL_GAP_S = 3.1
 
 
 class ArenaConfig(BaseModel):
@@ -60,7 +61,8 @@ class ArenaConfig(BaseModel):
     # How many free challengers to try per round.
     contestants: int = Field(default=3, ge=1, le=8)
     # OpenRouter allows 50 free requests a day on an account with no credit (1,000 with $10 of
-    # credit, 20 a minute either way). The default leaves room under the lower limit.
+    # credit, 20 a minute either way). The defaults here stay under the lower limit; the
+    # shipped config uses more, because the account has had credit.
     max_calls_per_round: int = Field(default=30, ge=1, le=1000)
     # Free calls per round spent on testing the bot's own rewrites of the triage guidance.
     # Together with the line above this stays under the 50-a-day free allowance.
@@ -202,6 +204,10 @@ class OpenRouterChat:
     parsed leniently; a reply that does not fit is reported as unparseable and skipped.
     """
 
+    _last_call = float("-inf")  # shared: the limit is on the account, not on a model
+    _extra: dict[str, Any] = {}  # noqa: RUF012 - replaced per object, never changed in place
+    _gap = 0.0
+
     def __init__(
         self,
         model: str,
@@ -219,6 +225,28 @@ class OpenRouterChat:
         self._http = client or httpx.Client(timeout=60.0)
         self._schema: type[BaseModel] | None = None
         self._url = f"{OPENROUTER}/chat/completions"
+        # Most free models think before they answer, and here that ate the whole reply: 20 to
+        # 60 seconds, then a cut-off or empty one. Asked not to, they answer in about 3 seconds.
+        self._extra = {"reasoning": {"enabled": False}}
+        # OpenRouter takes 20 free calls a minute. A client handed in from outside is a test's.
+        self._gap = 0.0 if client is not None else FREE_CALL_GAP_S
+
+    def _post(self, body: list[dict[str, str]]) -> httpx.Response:
+        if self._gap:
+            wait = OpenRouterChat._last_call + self._gap - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            OpenRouterChat._last_call = time.monotonic()
+        return self._http.post(
+            self._url,
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={
+                "model": self.model_id,
+                "messages": body,
+                "max_tokens": self.max_tokens,
+                **self._extra,
+            },
+        )
 
     def _check(self, usage: dict[str, Any], raw: _Raw) -> None:
         """Look at what the provider says the call cost. Here: it must be nothing."""
@@ -242,11 +270,10 @@ class OpenRouterChat:
         role = {"system": "system", "human": "user"}
         body = [{"role": role[r], "content": text} for r, text in messages]
         body[-1]["content"] += ask
-        r = self._http.post(
-            self._url,
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json={"model": self.model_id, "messages": body, "max_tokens": self.max_tokens},
-        )
+        r = self._post(body)
+        if r.status_code == 400 and self._extra:  # a model that cannot answer without thinking
+            self._extra = {}
+            r = self._post(body)
         r.raise_for_status()
         data = r.json()
         usage = data.get("usage") or {}

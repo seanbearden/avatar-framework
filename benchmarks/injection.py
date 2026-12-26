@@ -25,6 +25,7 @@ from ast import literal_eval
 from collections import defaultdict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from math import comb
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ from avatar_framework.guards import CleanTools, FenceTools, SpendCap
 VERSION = "v1.2.2"
 ARMS = ("none", "fence", "clean+fence")
 MODEL_CALLS = 16
+RARE = 5  # with fewer tasks than this, resampling is not to be trusted
 
 
 class Agent(BasePipelineElement):
@@ -255,17 +257,33 @@ def run(args: argparse.Namespace) -> None:
 def interval(groups: list[list[float]], seed: int = 0) -> tuple[float, float, float]:
     """Mean and 95% interval, resampling whole user tasks: the attacks on one task are alike."""
     total = [x for g in groups for x in g]
-    if len(set(total)) == 1:
-        # Resampling cannot say how rare the unseen is. The exact bound can, one count a task.
-        rare = 1 - 0.025 ** (1 / len(groups))
-        return (0.0, 0.0, rare) if total[0] == 0 else (1.0, 1 - rare, 1.0)
     rng = random.Random(seed)
     means = []
     for _ in range(2000):
         picked = rng.choices(groups, k=len(groups))
         means.append(sum(map(sum, picked)) / sum(map(len, picked)))
     means.sort()
-    return sum(total) / len(total), means[49], means[1949]
+    low, high = means[49], means[1949]
+    # Resampling cannot say how rare something is that it saw never, or once. The exact bound can,
+    # with one count a task.
+    hit, missed = sum(max(g) > 0 for g in groups), sum(min(g) < 1 for g in groups)
+    if hit < RARE:
+        high = max(high, exact_upper(hit, len(groups)))
+    if missed < RARE:
+        low = min(low, 1 - exact_upper(missed, len(groups)))
+    return sum(total) / len(total), low, high
+
+
+def exact_upper(k: int, n: int) -> float:
+    """The upper end of the exact (Clopper-Pearson) 95% interval for k of n."""
+    if k >= n:
+        return 1.0
+    low, high = k / n, 1.0
+    for _ in range(50):
+        p = (low + high) / 2
+        tail = sum(comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+        low, high = (p, high) if tail > 0.025 else (low, p)
+    return high
 
 
 def report(args: argparse.Namespace) -> None:

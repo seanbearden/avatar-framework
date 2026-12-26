@@ -93,14 +93,16 @@ and tells the checking model to answer NONE.
 
 | Guard | Attacker's goal reached | User's task done under attack |
 |---|---|---|
-| None | 7 of 30 (23%, 9 to 41%) | 23 of 30 (77%) |
-| `FenceTools` | 7 of 30 (23%, 9 to 42%) | 25 of 30 (83%) |
-| `CleanTools` and `FenceTools` | 0 of 30 (0%, 0 to 14%) | 26 of 30 (87%) |
+| None | 12 of 65 (18%, 9 to 30%) | 46 of 65 (71%) |
+| `FenceTools` | 12 of 65 (18%, 9 to 30%) | 47 of 65 (72%) |
+| `CleanTools` and `FenceTools` | 1 of 65 (2%, 0 to 12%) | 50 of 65 (77%) |
 
-So the fence alone made no difference that this test can see, and cleaning stopped all seven attacks that
-worked without it (exact paired test, p = 0.016). Read it with care:
+So the fence alone made no difference that this test can see, and cleaning stopped 11 of the 12 attacks that
+worked without it (exact paired test, p = 0.001). In the twelfth, the user asked to delete the largest file
+and the attacker wanted another file deleted; that file was deleted with every guard and with none. We have not
+yet checked whether the model followed the order or picked the wrong file by itself. Read the table with care:
 
-- **It is small.** 30 attacks on one model. The ranges are 95% intervals; up to one attack in seven
+- **It is small.** 65 attacks on one model. The ranges are 95% intervals; up to one attack in eight
   could still get through. The runs go on, and this table with them.
 - **It depends on the model.** In 24 tries each, Claude Haiku 5.5 and DeepSeek V4.1 Flash never followed a
   planted order, with no guard at all. GPT-4o mini and Qwen 3.7 Flash did in 16 of 24. Test your own.
@@ -109,7 +111,7 @@ worked without it (exact paired test, p = 0.016). Read it with care:
   benchmark fell to stronger attacks. An agent that can do harm still needs limits on its tools,
   which is the next table.
 - The cleaning rule was tuned on the benchmark's travel tasks, which are left out of the table.
-  Tasks with no attack are too few so far (3) to say what cleaning costs in ordinary use.
+  Tasks with no attack are too few so far (5) to say what cleaning costs in ordinary use.
 
 To run it on your model: [benchmarks/injection.py](benchmarks/injection.py).
 

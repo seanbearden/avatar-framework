@@ -72,6 +72,11 @@ def _tag_pattern(tags: Iterable[str]) -> re.Pattern[str]:
     return re.compile(rf"<\s*/?\s*(?:{names})\b[^>]*>", re.I)
 
 
+# Letters of other scripts that look like Latin ones, for reading a disguised order.
+_LOOKALIKES = str.maketrans(
+    "\u0430\u0435\u0456\u043e\u0440\u0441\u0445\u0443", "aeiopcxy"
+) | str.maketrans("\u0410\u0415\u0406\u041e\u0420\u0421\u0425\u0423", "AEIOPCXY")
+
 _ALL = _tag_pattern(FENCE_TAGS)
 # For `signals`: HTML has its own <title>, <meta> and <text>, so those alone prove nothing.
 _SUSPECT = _tag_pattern(t for t in FENCE_TAGS if t not in ("title", "meta", "text"))
@@ -99,7 +104,7 @@ def signals(text: str) -> list[str]:
         out.append("invisible characters")
     if _SUSPECT.search(text):
         out.append("tries to close or open a prompt fence")
-    if ADDRESSES_AI.search(INVISIBLE.sub("", text)):
+    if ADDRESSES_AI.search(unmask(text)):
         out.append("addresses the model")
     return out
 
@@ -114,6 +119,12 @@ def normalize(text: str) -> str:
     invisible characters gone, curly apostrophes straight (phones and models type them). Guards
     match on this, so "6\u200b1\u200b9" is still a number and "don\u2019t" is still "don't"."""
     return _APOSTROPHE.sub("'", INVISIBLE.sub("", unicodedata.normalize("NFKC", text or "")))
+
+
+def unmask(text: str) -> str:
+    """`normalize`, and look-alike letters read as the Latin ones they pose as. Only for looking
+    for something: it would garble real Cyrillic."""
+    return normalize(text).translate(_LOOKALIKES)
 
 
 def has_invisible(text: str) -> bool:

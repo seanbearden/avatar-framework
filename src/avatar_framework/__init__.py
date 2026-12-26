@@ -5,6 +5,19 @@ from avatar_framework.guards import SpendCap, FenceTools   # guards.py, needs la
 from avatar_framework.holds import HoldTools                   # holds.py, needs langchain
 """
 
-from .scout import Find, Scout
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .scout import Find, Scout
 
 __all__ = ["Find", "Scout"]
+
+
+def __getattr__(name: str) -> Any:
+    # Loaded on first use: a subpackage that needs none of it should not pay for the scout's
+    # graph library at import.
+    if name in __all__:
+        from . import scout
+
+        return getattr(scout, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

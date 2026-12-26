@@ -62,6 +62,8 @@ What is written down
     and lane, the cards the judges' order alone gave it, the cards the weighted order gave
     it, and the cards it had in the feed as it was claimed. `explore_slots`: each card that
     came in through the last slot. `/score` says from these which lanes gained or lost slots.
+    A card the last slot brought in for the week's goal (goal.py) is in `explore_slots` too,
+    and `/score` says those apart from the ones the slot's own rule brought in.
 
 What it cannot tell
     A weight is made from a handful of ratings. Lanes that are no different get different
@@ -81,7 +83,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -444,8 +446,13 @@ class Moves:
 
     feeds: int
     by_lane: dict[str, int]  # slots a lane gained (+) or lost (-) by the weights
-    explored: dict[str, int]  # cards a lane got through the last slot
+    explored: dict[str, int]  # cards a lane got through the last slot, by the slot's own rule
     explored_useful: int  # of all those cards, the ones he rated useful
+    # The cards the last slot brought in for the week's goal instead (goal.py), and how many
+    # of those he rated useful. They are no lane he had seen nothing from, so they are said
+    # apart.
+    aimed: dict[str, int] = field(default_factory=dict)
+    aimed_useful: int = 0
 
     @property
     def moved(self) -> int:
@@ -454,16 +461,26 @@ class Moves:
 
 def _tally(lib: Library, rows: Iterable[Any]) -> Moves:
     by_lane: Counter[str] = Counter()
-    explored: Counter[str] = Counter()
     days: set[str] = set()
     for r in rows:
         days.add(r["day"])
         by_lane[r["lane"]] += r["by_weight"] - r["by_judges"]
-        explored[r["lane"]] += r["explored"]
-    items: set[str] = set()
+    # Each card the last slot brought in is in `explore_slots`. One that came for the week's
+    # goal is in `goal_slots` as well (goal.py, which this module cannot import: it imports
+    # this one). Such a card is counted apart: its lane was not the one he had seen nothing
+    # from for the longest, and what he made of it says nothing about that rule.
+    explored: Counter[str] = Counter()
+    aimed: Counter[str] = Counter()
+    items: dict[bool, set[str]] = {False: set(), True: set()}
     for day in sorted(days):
-        found = lib.db.execute("SELECT item_id FROM explore_slots WHERE day = ?", (day,))
-        items |= {r["item_id"] for r in found}
+        goals = {
+            r["item_id"]
+            for r in lib.db.execute("SELECT item_id FROM goal_slots WHERE day = ?", (day,))
+        }
+        for r in lib.db.execute("SELECT item_id, lane FROM explore_slots WHERE day = ?", (day,)):
+            for_goal = r["item_id"] in goals
+            (aimed if for_goal else explored)[r["lane"]] += 1
+            items[for_goal].add(r["item_id"])
     said = {
         r["item_id"]: r["kind"]
         for r in lib.db.execute("SELECT item_id, kind FROM feedback ORDER BY id")
@@ -471,8 +488,10 @@ def _tally(lib: Library, rows: Iterable[Any]) -> Moves:
     return Moves(
         feeds=len(days),
         by_lane={lane: n for lane, n in by_lane.items() if n},
-        explored={lane: n for lane, n in explored.items() if n},
-        explored_useful=sum(1 for i in items if said.get(i) == "useful"),
+        explored=dict(explored),
+        explored_useful=sum(1 for i in items[False] if said.get(i) == "useful"),
+        aimed=dict(aimed),
+        aimed_useful=sum(1 for i in items[True] if said.get(i) == "useful"),
     )
 
 
@@ -506,6 +525,12 @@ def _moved_words(name: str, m: Moves) -> list[str]:
             f"The last slot brought in {n} card{'s' if n != 1 else ''} the line would have left "
             f"out, from the lane you had seen nothing from for the longest ({each}); you rated "
             f"{m.explored_useful} of them useful."
+        )
+    if n := sum(m.aimed.values()):
+        each = ", ".join(f"{lane_name(lane)} {k}" for lane, k in sorted(m.aimed.items()))
+        out.append(
+            f"For the week's goal the last slot brought in {n} card{'s' if n != 1 else ''} the "
+            f"line would have left out ({each}); you rated {m.aimed_useful} of them useful."
         )
     return out
 

@@ -10,8 +10,9 @@ repositories, the avatar repository included, are out of its reach whatever the 
 
 What this module never does: merge (there is no call to a merge endpoint, and a test fails if one
 appears), close or reopen anyone's issue or pull request, review, approve, label, assign, star,
-follow, or edit anything under `.github/`. It writes exactly three kinds of thing: commits on
-its own fork, pull requests, and comments (`comment`), each capped by the caller.
+follow, or edit anything under `.github/`. It writes exactly four kinds of thing: commits on
+its own fork, pull requests, comments (`comment`), and attack reports as issues of one project
+(`open_issue`), each capped by the caller.
 """
 
 from __future__ import annotations
@@ -51,6 +52,10 @@ _WRITES = (
     ("PATCH", r"/repos/{me}/[\w.-]+/git/refs/heads/[\w./-]*[\w.-]"),
     ("POST", r"/repos/[\w.-]+/[\w.-]+/pulls"),
     ("POST", r"/repos/[\w.-]+/[\w.-]+/issues/\d+/comments"),
+    (
+        "POST",
+        r"/repos/Agent-Threat-Rule/agent-threat-rules/issues",
+    ),  # attack_reports.py, only there
 )
 
 
@@ -122,6 +127,12 @@ class GitHub:
         return r.json() if r.content else None
 
     # ---- identity --------------------------------------------------------------------------
+
+    def check_login(self) -> None:
+        """Refuse a token for another account: what it wrote would be in someone else's name."""
+        who = str(self._json("GET", "/user").get("login", ""))
+        if who.lower() != self.login.lower():
+            raise TokenRefused(f"token is for {who!r}, not the avatar's account {self.login!r}")
 
     def check_token(self) -> dict[str, Any]:
         """Refuse a token for another account, or one with scopes beyond ALLOWED_SCOPES."""
@@ -215,6 +226,15 @@ class GitHub:
         data = self._json(
             "POST", f"/repos/{full_name}/issues/{number}/comments", json={"body": body}
         )
+        return str(data["html_url"])
+
+    def own_issues(self, full_name: str) -> list[dict[str, Any]]:
+        """The newest issues this account opened there, open or closed."""
+        params: dict[str, str | int] = {"creator": self.login, "state": "all", "per_page": 100}
+        return list(self._json("GET", f"/repos/{full_name}/issues", params=params))
+
+    def open_issue(self, full_name: str, title: str, body: str) -> str:
+        data = self._json("POST", f"/repos/{full_name}/issues", json={"title": title, "body": body})
         return str(data["html_url"])
 
     # ---- writing (own fork, and one pull request) -----------------------------------------

@@ -46,6 +46,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/__init__.py`](../src/research_scout/__init__.py) | research_scout: Stage 0 of the owner's avatar. |
 | [`research_scout/allowance.py`](../src/research_scout/allowance.py) | What it earns, second piece: dollars for exploration. |
 | [`research_scout/arena.py`](../src/research_scout/arena.py) | The scout's own model arena. |
+| [`research_scout/attacks.py`](../src/research_scout/attacks.py) | What an attack on an AI agent sounds like, learned from attacks other people recorded. |
 | [`research_scout/blobs.py`](../src/research_scout/blobs.py) | What the avatar needs from a bucket, and the two reads every service makes of one. |
 | [`research_scout/boundary.py`](../src/research_scout/boundary.py) | Boundary watch: say so whenever the avatar's limits get wider, whoever widened them. |
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |

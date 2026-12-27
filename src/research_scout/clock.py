@@ -1,7 +1,9 @@
 """The few ways this package writes, reads and cuts time, in one place.
 
 Every timestamp in the library is UTC in ISO 8601, so that comparing two as text is comparing
-them in time. Days for budgets and daily limits start at midnight Eastern (`ET`).
+them in time. Days for budgets and daily limits start at midnight Eastern (`ET`). the owner's own
+clock is not here, because this file is in the public copy: a module that needs it (his
+evenings, times he is shown) defines it.
 
 The agents that run alone on the owner's devices (pi_agent.py, box_agent.py, net_agent.py,
 reader_agent.py) may not import this: each is shipped as a single file.

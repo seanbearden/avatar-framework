@@ -23,11 +23,15 @@ class SpendByPurpose(Skill):
             (week.isoformat(), ctx.now.isoformat()),
         )
         last = ctx.query(
-            "SELECT COALESCE(SUM(usd), 0) AS usd FROM costs WHERE ts >= ? AND ts < ?",
+            "SELECT purpose, SUM(usd) AS usd FROM costs WHERE ts >= ? AND ts < ? GROUP BY purpose",
             (before.isoformat(), week.isoformat()),
         )
+        first = ctx.query("SELECT MIN(ts) AS ts FROM costs WHERE usd > 0")
         total = sum(float(r["usd"] or 0) for r in now_rows)
-        previous = float(last[0]["usd"] or 0) if last else 0.0
+        was = {r["purpose"]: float(r["usd"] or 0) for r in last}
+        previous = sum(was.values())
+        # A week that paid work began in is not a usual week: against it, any full week "doubled".
+        full_week_before = bool(first and first[0]["ts"] and first[0]["ts"] <= before.isoformat())
         lines = [
             "# Spend this week",
             "",
@@ -43,7 +47,12 @@ class SpendByPurpose(Skill):
                     f"| {r['purpose']} | {r['model']} | {r['calls']} | {float(r['usd'] or 0):.3f} |"
                 )
         push = None
-        if previous > 0 and total > 2 * previous and total >= 1.0:
-            push = f"Spend doubled this week: ${total:.2f} against ${previous:.2f}."
+        if full_week_before and previous > 0 and total > 2 * previous and total >= 1.0:
+            by_purpose: dict[str, float] = {}
+            for r in now_rows:
+                by_purpose[r["purpose"]] = by_purpose.get(r["purpose"], 0.0) + float(r["usd"] or 0)
+            top = sorted(by_purpose.items(), key=lambda kv: -kv[1])[:3]
+            most = ", ".join(f"{p} ${usd:.2f} (was ${was.get(p, 0.0):.2f})" for p, usd in top)
+            push = f"Spend more than doubled: ${total:.2f} this week, ${previous:.2f} last. {most}."
         # Purposes and model names hold nothing private, so the chat may quote this.
         return SkillResult("\n".join(lines), push=push, public=True)

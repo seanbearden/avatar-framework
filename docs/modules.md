@@ -100,10 +100,12 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/ratings.py`](../src/research_scout/ratings.py) | Rating in Telegram: one tap under an item becomes a rating in the library. |
 | [`research_scout/read_more.py`](../src/research_scout/read_more.py) | Reading more: for a number of days, triage also reads what came in past its usual places. |
 | [`research_scout/records.py`](../src/research_scout/records.py) | Encrypted copies outside Google of the records that are not in the library. |
+| [`research_scout/release.py`](../src/research_scout/release.py) | Which version of the avatar this is (docs/deploy.md, "Version numbers"). |
 | [`research_scout/replicas.py`](../src/research_scout/replicas.py) | Encrypted copies of the library outside Google: the private half of the memory layer. |
 | [`research_scout/retries.py`](../src/research_scout/retries.py) | What a retry is told, for the two loops that write code (skillsmith.py, workshop_agent.py). |
 | [`research_scout/review_agent.py`](../src/research_scout/review_agent.py) | The reading half of the avatar's pull request reviews (docs/reviews.md). |
 | [`research_scout/safeurl.py`](../src/research_scout/safeurl.py) | Opening a URL a stranger chose, safely: https on port 443, and only if every address its host resolves to is public. |
+| [`research_scout/scamlists.py`](../src/research_scout/scamlists.py) | Is this name or web address on a regulator's warning list? |
 | [`research_scout/scoreboard.py`](../src/research_scout/scoreboard.py) | The scoreboard: what each lane did with the slots of the owner's attention it took. |
 | [`research_scout/settings.py`](../src/research_scout/settings.py) | Read a config file, with the deploy's switches layered on top. |
 | [`research_scout/shares.py`](../src/research_scout/shares.py) | What a lane earns: its place in the feed's line follows its record. |

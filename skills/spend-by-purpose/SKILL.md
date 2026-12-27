@@ -16,7 +16,9 @@ Written by hand, as the pattern the avatar's own skills follow.
 
 - **Reads:** the library's `costs` table (every paid model call, with its purpose and model).
 - **Reports:** the last 7 days' spend by purpose and model, and the total for the 7 days before.
-- **Pushes:** only when this week's spend is at least one dollar and more than double last week's.
+- **Pushes:** only when this week's spend is at least one dollar and more than double last week's,
+  and only once paid calls go back two full weeks. It names the three jobs that cost most, with
+  what each cost the week before.
 - **Public:** yes. Purposes and model names hold nothing private, so the chat may quote it.
 
 ## Run it

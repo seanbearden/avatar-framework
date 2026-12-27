@@ -70,7 +70,6 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/flow.py`](../src/research_scout/flow.py) | The flow in numbers, and whether it has stopped. |
 | [`research_scout/gateway.py`](../src/research_scout/gateway.py) | Paid challengers from other labs, through Arena's gateway. |
 | [`research_scout/goal.py`](../src/research_scout/goal.py) | One goal a week, set from its weakest number. |
-| [`research_scout/groupchat.py`](../src/research_scout/groupchat.py) | One Telegram group in which the owner, people he adds and the avatar plan something together (docs/group.md). |
 | [`research_scout/held.py`](../src/research_scout/held.py) | The held pile: what the vetter called promising but thin, followed until it is settled. |
 | [`research_scout/httpd.py`](../src/research_scout/httpd.py) | What every web service here owes a stranger's request: an answer, whatever it holds. |
 | [`research_scout/interests.py`](../src/research_scout/interests.py) | the owner's interest model: a YAML file he writes and edits in plain words. |

@@ -35,6 +35,16 @@ def day_start(now: datetime) -> datetime:
     return now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def since_last_report(last: str | None, now: datetime, hour: int) -> str:
+    """Where a report that goes out once a day after `hour` Eastern begins: just after the
+    last one (`last`, its stored time) when that was yesterday's, else at yesterday's hour,
+    because a day without a report had nothing to tell by then. So an evening is never lost."""
+    yesterday = day_start(day_start(now) - timedelta(hours=12)).replace(hour=hour)
+    if last and (at := datetime.fromisoformat(last)) >= yesterday:
+        return utc_iso(at + timedelta(microseconds=1))  # its own run's events have its time
+    return utc_iso(yesterday)
+
+
 def day_and_month(now: datetime) -> tuple[datetime, datetime]:
     """The starts, Eastern, of the day and of the month `now` falls in: what caps count from."""
     day = day_start(now)

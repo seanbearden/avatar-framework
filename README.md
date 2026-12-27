@@ -275,6 +275,12 @@ not a finished assistant: there is no scheduler, no phone or chat delivery, no d
 Every file passed a check for secrets, personal data and private configuration before it was
 copied, and the whole tree passed it again before the push.
 
+## What it costs to run one
+
+A live avatar built on this framework publishes its monthly bill and what it has earned at
+<https://avatar-peers-mjfjiav6xq-uc.a.run.app/bills>. Whoever covers a month is named on that page,
+with a link of their choice.
+
 ## Tests
 
 ```bash

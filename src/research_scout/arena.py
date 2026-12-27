@@ -44,7 +44,7 @@ from .judges.turns import MAX_CONSECUTIVE_ERRORS
 from .ledger import BudgetExceeded, Ledger, is_free
 from .library import Library
 from .modelconfig import ModelConfig, make_chat_model
-from .promote import Verdict, triage_version, verdict
+from .promote import LOOKS, Verdict, practice, triage_version, up_to_look, verdict
 from .settings import load_yaml, validated
 
 LEADERBOARD_URL = "https://datasets-server.huggingface.co/filter"
@@ -520,9 +520,10 @@ def valid_guidance(text: str) -> str | None:
 
 
 def _misses(lib: Library, scores: dict[str, float], labels: dict[str, bool], n: int = 6) -> str:
-    """The items the current guidance ranked worst: useful ones scored low, others scored high."""
+    """The items the current guidance ranked worst: useful ones scored low, others scored high.
+    Practice items only: the rest are the exam the rewrite will sit (promote.practice)."""
     wrong = sorted(
-        (i for i in labels if i in scores),
+        (i for i in labels if i in scores and practice(i)),
         key=lambda i: scores[i] if labels[i] else -scores[i],
     )[:n]
     lines = []
@@ -570,7 +571,9 @@ def run_prompt_round(
     Holding the model fixed isolates the prompt: the same model judges the same items under
     the current guidance and under a rewrite it drafted itself, so the paired difference in
     AUC is the effect of the words. One rewrite is tested at a time; when its verdict is in,
-    the next round drafts another from the then-current misses.
+    the next round drafts another from the then-current misses. A rewrite that won this first
+    screen goes on being judged on his new ratings, because a proposal needs the checkpoints in
+    promote.py and the test set alone reaches only the first.
     """
     http = client or httpx.Client(timeout=60.0)
     key = os.environ.get("OPENROUTER_API_KEY", "")
@@ -613,7 +616,7 @@ def run_prompt_round(
     def spent() -> bool:
         return bool(out["free_calls"] >= budget or clock() >= until)
 
-    def judge_with(bench: str, guidance: str | None) -> bool:
+    def judge_with(bench: str, guidance: str | None, on: list[str] | None = None) -> bool:
         """Judge what is still unjudged. False when the model refused its first call."""
         judge = TriageJudge(
             make(bench),
@@ -625,7 +628,7 @@ def run_prompt_round(
         )
         have = lib.scores("triage", triage_version(bench, interests, guidance))
         streak, answered = 0, False
-        for item_id in items:
+        for item_id in items if on is None else on:
             item = lib.get_item(item_id)
             if item is None or item_id in have:
                 continue
@@ -657,6 +660,16 @@ def run_prompt_round(
         base = lib.scores("triage", triage_version(bench, interests, current))
         if any(i not in base for i in items) and spent():
             return True
+        exam = [(i, useful) for i, useful in lib.labels().items() if not practice(i)]
+        rated = [i for i, _ in up_to_look(exam, LOOKS[-1])]
+        for won in lib.db.execute(
+            "SELECT guidance FROM prompt_candidates WHERE status = 'won' AND parent_tag = ? "
+            "AND model = ? ORDER BY created_at",
+            (parent, bench),
+        ).fetchall():
+            for text in (current, won["guidance"]):
+                if not judge_with(bench, text, rated):
+                    return False
         row = lib.db.execute(
             "SELECT tag, guidance FROM prompt_candidates WHERE status = 'testing' "
             "AND parent_tag = ? AND model = ? ORDER BY created_at LIMIT 1",
@@ -697,7 +710,7 @@ def run_prompt_round(
                 return False
             v = verdict(
                 lib, interests, bench, bench, labels=labels,
-                champion_guidance=current, challenger_guidance=row["guidance"],
+                champion_guidance=current, challenger_guidance=row["guidance"], screen=True,
             )  # fmt: skip
             out["verdict"] = v.render()
             out["decision"], out["why"] = v.decision, v.why

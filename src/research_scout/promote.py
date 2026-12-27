@@ -13,6 +13,14 @@ config/models.yaml. A challenger is another model given the same prompt and the 
 3. A challenger is promoted only if it is better at no higher cost, or as good at clearly
    lower cost. Better but dearer is reported and left to the owner.
 
+4. The question is asked again as ratings come in, and of several challengers. Asked after
+   every rating with a plain 95% interval, an equally good challenger is called better 14% of
+   the time by 40 ratings of each kind. So it is asked only at the checkpoints in LOOKS, and the
+   2.5% allowed for a false "better" is shared among them and among the challengers tried.
+   docs/promotion_simulation.py measures both rules; docs/scout.md has the table.
+5. A rewrite of the guidance is drafted from items the current one ranked badly. Those come from
+   the `practice` items only, and practice items are never in the exam that judges the rewrite.
+
 Promotion itself is a proposal (see propose.py): a pull request the owner merges.
 
 The vetting model has the same contest (`run_vet_challenger`, `verdict(judge="vet")`). Vetting
@@ -22,9 +30,12 @@ champion's past verdicts are reused, and only the challenger is paid to vet agai
 
 from __future__ import annotations
 
+import hashlib
+import math
 import random
 from collections.abc import Iterator
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import Any
 
 from .caps import effective_caps
@@ -42,10 +53,52 @@ from .models import Item
 # Fewer ratings of either kind than this and no verdict is given at all.
 MIN_PER_CLASS = 10
 BOOTSTRAP = 2000
-# "As good": the 95% interval for (challenger AUC - champion AUC) lies above this.
+# The checkpoints: a verdict is taken when this many ratings of each kind are in, on the ratings
+# that were in by then, and stands until the next. Later ratings wait for the next checkpoint.
+LOOKS = (10, 20, 40, 80, 160)
+# The chance allowed for calling a challenger better when it is not, over all of them together.
+FALSE_BETTER = 0.025
+# One item in this many is for practice: rewrites are drafted from these and examined on the rest.
+PRACTICE = 4
+# The arena's first screen of a rewrite: its test set is small and loses its practice items.
+MIN_SCREEN = 7
+# "As good": the interval for (challenger AUC - champion AUC) lies above this.
 NON_INFERIOR = -0.05
 # "Clearly lower cost": at most this fraction of the champion's cost per item.
 CHEAPER = 0.8
+
+
+def practice(item_id: str) -> bool:
+    """Whether rewrites may be drafted from this item, which keeps it out of their exam. Drawn
+    from the id alone, so an item never changes sides."""
+    return hashlib.sha256(item_id.encode()).digest()[0] % PRACTICE == 0
+
+
+def lower_end(diffs: list[list[float]], level: float) -> float:
+    """The lower end of a one-sided interval for a difference in AUC, wrong with chance `level`.
+
+    diffs[p][n] is what useful item p against not-useful item n adds to the difference: -1 to 1.
+    The variance is DeLong's: that of the row means over the rows plus that of the column means
+    over the columns. A formula, because the levels used here are too far out for 2,000 resamples.
+    """
+    rows = [sum(row) / len(row) for row in diffs]
+    cols = [sum(col) / len(col) for col in zip(*diffs, strict=True)]
+    mean = sum(rows) / len(rows)
+
+    def part(xs: list[float]) -> float:
+        return sum((x - mean) ** 2 for x in xs) / (len(xs) - 1) / len(xs)
+
+    return mean - NormalDist().inv_cdf(1 - level) * math.sqrt(part(rows) + part(cols))
+
+
+def up_to_look(ids: list[tuple[str, bool]], look: int) -> list[tuple[str, bool]]:
+    """The items, in the order he rated them, up to the one that completed the checkpoint."""
+    seen = {True: 0, False: 0}
+    for k, (_, useful) in enumerate(ids):
+        seen[useful] += 1
+        if min(seen.values()) >= look:
+            return ids[: k + 1]
+    return ids
 
 
 def triage_version(model: str, interests: InterestModel, guidance: str | None = None) -> str:
@@ -95,7 +148,7 @@ def run_vet_challenger(
     labels = lib.labels()
     base = lib.scores("vet", vet_version(champion, interests))
     have = lib.scores("vet", vet_version(model, interests))
-    todo = [i for i in sorted(labels) if i in base and i not in have][: max(0, limit)]
+    todo = [i for i in labels if i in base and i not in have][: max(0, limit)]
     out: dict[str, Any] = {
         "champion": champion,
         "challenger": model,
@@ -161,7 +214,7 @@ def run_challenger(
         ) from None
     if model == cfg.triage.model:
         raise ValueError(f"{model} is already the champion")
-    rated = sorted(lib.labels())[:limit]
+    rated = list(lib.labels())[:limit]  # in the order he rated them
     run_id = lib.start_run("challenge", {"champion": cfg.triage.model, "challenger": model})
     ledger = Ledger(lib, effective_caps(), run_id=run_id)
     out: dict[str, Any] = {"rated": len(rated), "judged": {}, "skipped": 0, "stopped": None}
@@ -207,6 +260,10 @@ class Verdict:
     cost_challenger: float | None
     decision: str  # promote, keep, your_call or no_verdict
     why: str
+    # The lower end the decision rests on, and what it was held to. None when screening.
+    gate_lo: float | None = None
+    look: int = 0
+    tried: int = 1
 
     def render(self) -> str:
         def f(x: float | None, spec: str = ".2f") -> str:
@@ -217,7 +274,14 @@ class Verdict:
             f"useful and {self.n_not_useful} not-useful rated items both have judged\n"
             f"  AUC: champion {f(self.auc_champion)}, challenger {f(self.auc_challenger)}; "
             f"difference 95% interval {f(self.diff_lo, '+.2f')} to {f(self.diff_hi, '+.2f')}\n"
-            f"  cost per item: champion ${f(self.cost_champion, '.5f')}, "
+            + (
+                f"  checkpoint: {self.look} of each kind, {self.tried} "
+                f"challenger{'s' if self.tried != 1 else ''} tried so far; lower end at the "
+                f"stricter level this asks for {f(self.gate_lo, '+.2f')}\n"
+                if self.gate_lo is not None
+                else ""
+            )
+            + f"  cost per item: champion ${f(self.cost_champion, '.5f')}, "
             f"challenger ${f(self.cost_challenger, '.5f')}\n"
             f"  {self.decision}: {self.why}"
         )
@@ -246,11 +310,15 @@ def verdict(
     champion_guidance: str | None = None,
     challenger_guidance: str | None = None,
     judge: str = "triage",
+    screen: bool = False,
 ) -> Verdict:
     """`labels` defaults to the owner's ratings. The arena may pass ratings plus stand-ins.
 
     With guidance given, the same call compares two prompts on one model instead of two models
-    on one prompt."""
+    on one prompt, on the items that were not for practice.
+
+    `screen` is the arena's first pass over a finished test of a rewrite: every item at once and
+    a plain 95% interval. What passes it still has to pass the checkpoints on his own ratings."""
     if judge == "vet":
         va, vb = vet_version(champion, interests), vet_version(challenger, interests)
     else:
@@ -258,8 +326,18 @@ def verdict(
         vb = triage_version(challenger, interests, challenger_guidance)
     a, b = lib.scores(judge, va), lib.scores(judge, vb)
     labels = lib.labels() if labels is None else labels
-    pos = sorted(i for i, useful in labels.items() if useful and i in a and i in b)
-    neg = sorted(i for i, useful in labels.items() if not useful and i in a and i in b)
+    rewrite = champion_guidance != challenger_guidance
+    both = [
+        (i, useful)
+        for i, useful in labels.items()
+        if i in a and i in b and not (rewrite and practice(i))
+    ]
+    fewest = min(sum(u for _, u in both), sum(not u for _, u in both))
+    look = max((n for n in LOOKS if n <= fewest), default=0)
+    if look and not screen:
+        both = up_to_look(both, look)
+    pos = sorted(i for i, useful in both if useful)
+    neg = sorted(i for i, useful in both if not useful)
     auc_a = auc([a[i] for i in pos], [a[i] for i in neg])
     auc_b = auc([b[i] for i in pos], [b[i] for i in neg])
     cost_a = _mean_cost(lib, va, pos + neg, judge)
@@ -270,14 +348,16 @@ def verdict(
     ) -> Verdict:
         return Verdict(
             champion, challenger, len(pos), len(neg), auc_a, auc_b, lo, hi, cost_a, cost_b,
-            decision, why,
+            decision, why, gate_lo, look, tried,
         )  # fmt: skip
 
-    if len(pos) < MIN_PER_CLASS or len(neg) < MIN_PER_CLASS:
+    gate_lo, tried = None, 1
+    least = MIN_SCREEN if screen else MIN_PER_CLASS
+    if len(pos) < least or len(neg) < least:
         return result(
             "no_verdict",
-            f"needs at least {MIN_PER_CLASS} useful and {MIN_PER_CLASS} not-useful rated items "
-            "judged by both",
+            f"needs at least {least} useful and {least} not-useful rated items "
+            "judged by both" + (", practice items aside" if rewrite else ""),
         )
     assert auc_a is not None and auc_b is not None and cost_a is not None and cost_b is not None
 
@@ -296,21 +376,40 @@ def verdict(
     diffs.sort()
     lo, hi = diffs[int(0.025 * BOOTSTRAP)], diffs[int(0.975 * BOOTSTRAP) - 1]
 
+    bar = lo
+    if not screen:
+        if rewrite:
+            row = lib.db.execute(
+                "SELECT COUNT(*) FROM prompt_candidates WHERE parent_tag = ?",
+                (prompt_tag(champion_guidance),),
+            ).fetchone()
+            tried = max(1, int(row[0]))
+        else:
+            tried = len({*challengers(lib, interests, champion, judge), challenger})
+
+        def beats(s: dict[str, float], p: str, n: str) -> float:
+            return 1.0 if s[p] > s[n] else 0.5 if s[p] == s[n] else 0.0
+
+        gate_lo = bar = lower_end(
+            [[beats(b, p, n) - beats(a, p, n) for n in neg] for p in pos],
+            FALSE_BETTER / (len(LOOKS) * tried),
+        )
+
     ratio = cost_b / cost_a if cost_a > 0 else float("inf")
-    if lo > 0 and cost_b <= cost_a:
+    if bar > 0 and cost_b <= cost_a:
         return result("promote", "better on your ratings and no dearer", lo, hi)
     # "As good and cheaper" must not swap one judge that cannot rank for another: the
     # challenger also has to beat chance by itself (AUC above 0.5 by 1.96 null standard errors).
     null_se = auc_null_se(len(pos), len(neg)) or 0.0
     skilled = auc_b - 0.5 > 1.96 * null_se
-    if skilled and lo > NON_INFERIOR and cost_a > 0 and cost_b <= CHEAPER * cost_a:
+    if skilled and bar > NON_INFERIOR and cost_a > 0 and cost_b <= CHEAPER * cost_a:
         return result(
             "promote",
             f"as good on your ratings (within {-NON_INFERIOR:.2f} AUC) at {ratio:.0%} of the cost",
             lo,
             hi,
         )
-    if lo > 0:
+    if bar > 0:
         return result(
             "your_call",
             f"better on your ratings but costs {ratio:.1f} times as much per item; "

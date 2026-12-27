@@ -165,7 +165,7 @@ class Library:
     # ---- runs ----------------------------------------------------------------------------
 
     def start_run(self, kind: str, config: dict[str, Any]) -> str:
-        run_id = f"{kind}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
+        run_id = f"{kind}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:12]}"
         with self.db:
             self.db.execute(
                 "INSERT INTO runs (id, kind, started_at, status, config) VALUES (?,?,?,?,?)",

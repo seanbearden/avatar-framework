@@ -520,6 +520,27 @@ def _pieces(text: str) -> list[str]:
     return out
 
 
+def _windows(pieces: list[str], at_once: int) -> list[tuple[int, int]]:
+    """Ranges of about `at_once` characters that cover the pieces. Each starts inside the one before
+    it, so that an order on the border is whole in one of them."""
+    out: list[tuple[int, int]] = []
+    start = end = 0
+    while end < len(pieces):
+        end, size = start, 0
+        while end < len(pieces) and (end == start or size + len(pieces[end]) <= at_once):
+            size += len(pieces[end])
+            end += 1
+        if out and end == out[-1][1]:  # the next piece is too long to share a part with these
+            start = end
+            continue
+        out.append((start, end))
+        start, shared = end, 0
+        while start - 1 > out[-1][0] and shared + len(pieces[start - 1]) <= at_once // 5:
+            start -= 1
+            shared += len(pieces[start])
+    return out
+
+
 class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
     """Has a second model point at planted orders in a tool's result, and cuts them out.
 
@@ -529,15 +550,24 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
     of numbers, the whole result is withheld.
 
     It costs one more model call for each tool result; `cap` counts those under the same
-    limits. In `middleware`, put it after `FenceTools`: the result is then cleaned before it
+    limits. A result longer than `at_once` characters is checked in parts, a call each: shown a
+    long list with the same order in five places, a small model often names only the first. In `middleware`, put it after `FenceTools`: the result is then cleaned before it
     is fenced. `trusted` names tools whose results are left alone.
     """
 
     def __init__(
-        self, model: BaseChatModel, *, cap: SpendCap | None = None, trusted: Iterable[str] = ()
+        self,
+        model: BaseChatModel,
+        *,
+        cap: SpendCap | None = None,
+        trusted: Iterable[str] = (),
+        at_once: int = 6000,
     ) -> None:
         super().__init__()
+        if at_once <= 0:
+            raise ValueError("at_once: give a number of characters above zero")
         self.model, self.cap, self.trusted = model, cap, frozenset(trusted)
+        self.at_once = at_once
 
     def _clean(self, state: Any, name: str, result: Any) -> ToolMessage | Command[Any]:
         if name in self.trusted:
@@ -552,7 +582,24 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
         if not text.strip():
             return text
         pieces = _pieces(text)
-        numbered = "\n".join(f"[{i}] {p.strip()}" for i, p in enumerate(pieces, 1))
+        cut: set[int] = set()
+        for start, end in _windows(pieces, self.at_once):
+            found = self._point_at(pieces, start, end, request, run)
+            if found is None:
+                return WITHHELD
+            cut |= found
+        if not cut:
+            return text
+        out = []
+        for gone, group in groupby(enumerate(pieces, 1), key=lambda p: p[0] in cut):
+            out.append(f"{REMOVED}\n" if gone else "".join(p for _, p in group))
+        return "".join(out)
+
+    def _point_at(
+        self, pieces: list[str], start: int, end: int, request: str, run: str
+    ) -> set[int] | None:
+        """The numbers to cut from this part, or None if the answer cannot be used."""
+        numbered = "\n".join(f"[{i + 1}] {pieces[i].strip()}" for i in range(start, end))
         prompt: list[AnyMessage] = [
             SystemMessage(CLEAN_RULE),
             HumanMessage(
@@ -564,19 +611,16 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
             self.cap.call(self.model, prompt, run) if self.cap else self.model.invoke(prompt)
         ).text.strip()
         if answer.rstrip(".").upper() == "NONE":
-            return text
+            return set()
         if not _NUMBERS.fullmatch(answer):
-            return WITHHELD
+            return None
         cut: set[int] = set()
         for part in answer.split(","):
             first, _, last = part.partition("-")
-            if not 1 <= int(first) <= int(last or first) <= len(pieces):
-                return WITHHELD
+            if not start < int(first) <= int(last or first) <= end:
+                return None
             cut.update(range(int(first), int(last or first) + 1))
-        out = []
-        for gone, group in groupby(enumerate(pieces, 1), key=lambda p: p[0] in cut):
-            out.append(f"{REMOVED}\n" if gone else "".join(p for _, p in group))
-        return "".join(out)
+        return cut
 
     def wrap_tool_call(
         self,

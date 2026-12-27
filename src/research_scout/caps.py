@@ -211,3 +211,11 @@ FOLLOW_MAX_ROUNDS = 3  # the first try, and one more for each Useful on its resu
 # Speech for the Nest speaker (docs/speaker.md). Google Cloud Text-to-Speech gives the first million
 # characters of a Chirp 3 HD voice a month free, so within this it costs nothing.
 SPEAKER_MAX_CHARS_PER_MONTH = 500_000
+
+# The avatar's own expedition (docs/expedition.md). Paid by a credit of its own on a key of its own,
+# so it is outside the $6/day and $80/month above, and this is its only ceiling: everything all its
+# trips have cost together. the owner's card, 2026-12-26: "Yes, nine days, $100 limit". A second trip
+# needs a reviewed commit here.
+EXPEDITION_MAX_USD = 100.00
+EXPEDITION_MAX_USD_PER_SESSION = 8.00
+EXPEDITION_MAX_DAYS = 9

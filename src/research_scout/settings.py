@@ -99,8 +99,10 @@ ALLOWED: dict[str, frozenset[str]] = {
     "ideas": frozenset({"enabled"}),
     "linkedin": frozenset({"enabled"}),
     "earner": frozenset({"enabled"}),
+    "youtube": frozenset({"enabled"}),
     "review": frozenset({"enabled"}),
     "follow": frozenset({"enabled"}),
+    "expedition": frozenset({"enabled"}),
     "skills": frozenset({"run.enabled", "build.enabled", "build.model.provider"}),
 }
 

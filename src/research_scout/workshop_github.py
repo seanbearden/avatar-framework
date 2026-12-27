@@ -11,8 +11,9 @@ repositories, the avatar repository included, are out of its reach whatever the 
 What this module never does: merge (there is no call to a merge endpoint, and a test fails if one
 appears), close or reopen anyone's issue or pull request, review, approve, label, assign, star,
 follow, or edit anything under `.github/`. It writes exactly four kinds of thing: commits on
-its own fork, pull requests, comments (`comment`), and attack reports as issues of one project
-(`open_issue`), each capped by the caller.
+its own fork, pull requests, comments (`comment`), and issues (`open_issue`):
+attack reports in one project, and one that the owner said yes to in the repository it was for
+(expedition.py). Each is capped by the caller.
 """
 
 from __future__ import annotations
@@ -65,8 +66,9 @@ _MERGE = re.compile(
 )
 
 
-def refused(method: str, url: str, login: str) -> str | None:
-    """Why the workshop may not make this call, or None."""
+def refused(method: str, url: str, login: str, *, issues_in: str = "") -> str | None:
+    """Why the workshop may not make this call, or None. `issues_in`: the one repository, as
+    owner/name, where the owner said yes to an issue (expedition.py)."""
     from urllib.parse import urlparse
 
     u = urlparse(url)
@@ -79,6 +81,8 @@ def refused(method: str, url: str, login: str) -> str | None:
         return None
     if u.fragment:
         return "a '#' cuts the address short: the call would act on something else"
+    if issues_in and method == "POST" and u.path == f"/repos/{issues_in}/issues":
+        return None
     me = f"(?i:{re.escape(login)})"  # the account's letter case is free, the route's is not
     for m, pattern in _WRITES:
         if m == method and re.fullmatch(pattern.replace("{me}", me), u.path, flags=re.A):
@@ -96,8 +100,10 @@ class GitHub:
         login: str,
         client: httpx.Client | None = None,
         sleep: Any = time.sleep,
+        issues_in: str = "",
     ) -> None:
         self.login = login
+        self.issues_in = issues_in
         self._sleep = sleep
         self._http = client or httpx.Client(timeout=30.0)
         self._headers = {
@@ -113,7 +119,7 @@ class GitHub:
         url = path if path.startswith("http") else API + path
         if _MERGE.search(httpx.URL(url).path) and method.upper() not in ("GET", "HEAD"):
             raise AssertionError("the workshop never merges")  # belt and braces; see the test
-        why = refused(method, url, self.login)
+        why = refused(method, url, self.login, issues_in=self.issues_in)
         if why:
             raise CallRefused(why)
         r = self._http.request(method, url, headers=self._headers, **kw)

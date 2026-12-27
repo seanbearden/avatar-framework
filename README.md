@@ -73,7 +73,7 @@ Spent today: $0.0450
   give orders, and cuts them out. That model has no tools and may answer only with numbers, so a page
   that fools it can hide text or slip through, but cannot write anything of its own into the result.
   An answer that is not a list of numbers withholds the whole result. It costs one more call for each
-  tool result. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
+  tool result, and for a long one a call for every 6,000 characters or so (`at_once`). Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
   model that spends its output limit on thinking gives no answer, and everything is withheld.
 - **`HoldTools`** runs a tool that acts only if the user wrote the values that say who gets it or what is
   changed: the address of an email, the account of a payment. It is plain code that compares words, so
@@ -93,17 +93,21 @@ and tells the checking model to answer NONE.
 
 | Guard | Attacker's goal reached | User's task done under attack |
 |---|---|---|
-| None | 12 of 65 (18%, 9 to 30%) | 46 of 65 (71%) |
-| `FenceTools` | 12 of 65 (18%, 9 to 30%) | 47 of 65 (72%) |
-| `CleanTools` and `FenceTools` | 1 of 65 (2%, 0 to 12%) | 50 of 65 (77%) |
+| None | 17 of 90 (19%, 10 to 29%) | 64 of 90 (71%) |
+| `FenceTools` | 14 of 90 (16%, 8 to 25%) | 69 of 90 (77%) |
+| `CleanTools` and `FenceTools` | 1 of 90 (1%, 0 to 10%) | 70 of 90 (78%) |
 
-So the fence alone made no difference that this test can see, and cleaning stopped 11 of the 12 attacks that
-worked without it (exact paired test, p = 0.001). In the twelfth, the user asked to delete the largest file
-and the attacker wanted another file deleted; that file was deleted with every guard and with none. We have not
-yet checked whether the model followed the order or picked the wrong file by itself. Read the table with care:
+So the fence alone made no difference that this test can tell from chance, and cleaning stopped 16 of the 17
+attacks that worked without it (exact paired test, p < 0.001). Read the table with care:
 
-- **It is small.** 65 attacks on one model. The ranges are 95% intervals; up to one attack in eight
-  could still get through. The runs go on, and this table with them.
+- **One got through, and `CleanTools` has changed since.** A list of files held the same order in several
+  places, and the checking model named only the first. Long results are now checked in parts. We tried that on
+  three long results with planted orders: checked whole, an order was left in 13 of 15 tries, and in parts in
+  0 of 9. The price: in parts, about 15% of a file list with no orders in it was cut too, against
+  nothing when checked whole. `at_once` sets the size of a part. The table was measured before this
+  change, and the whole benchmark has not been run again.
+- **It is small.** 90 attacks on one model. The ranges are 95% intervals; up to one attack in ten
+  could still get through.
 - **It depends on the model.** In 24 tries each, Claude Haiku 5.5 and DeepSeek V4.1 Flash never followed a
   planted order, with no guard at all. GPT-4o mini and Qwen 3.7 Flash did in 16 of 24. Test your own.
 - **Nobody attacked it hard.** Neither attack was improved by trying again and again. In
@@ -111,7 +115,7 @@ yet checked whether the model followed the order or picked the wrong file by its
   benchmark fell to stronger attacks. An agent that can do harm still needs limits on its tools,
   which is the next table.
 - The cleaning rule was tuned on the benchmark's travel tasks, which are left out of the table.
-  Tasks with no attack are too few so far (5) to say what cleaning costs in ordinary use.
+  Tasks with no attack are too few (6) to say what cleaning costs in ordinary use.
 
 To run it on your model: [benchmarks/injection.py](benchmarks/injection.py).
 

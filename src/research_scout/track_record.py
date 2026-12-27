@@ -17,7 +17,7 @@ set, and is never required.
 A record is evidence about the source, never about the work, and it can be wrong: OpenAlex
 merges and splits authors by name, a new researcher has no record, and a preprint from
 yesterday may not be indexed yet. So a missing record says nothing, and the prompt says so.
-Nothing here raises on a failed lookup.
+Failed lookups raise so callers can distinguish them from missing records.
 """
 
 from __future__ import annotations
@@ -44,23 +44,32 @@ def _clean(text: object, limit: int = 80) -> str:
     return re.sub(r"[<>\s]+", " ", str(text or "")).strip()[:limit]
 
 
-def _get(http: httpx.Client, url: str, params: dict[str, str] | None = None) -> Any:
+def _get(
+    http: httpx.Client, url: str, params: dict[str, str] | None = None
+) -> dict[str, Any] | None:
     headers = {}
     key = os.environ.get("OPENALEX_API_KEY", "")
     if key and url.startswith(OPENALEX):
         headers["Authorization"] = f"Bearer {key}"
     if url.startswith("https://api.github.com/"):
         headers |= github_auth()
-    try:
-        resp = http.get(url, params=params, headers=headers)
-    except httpx.HTTPError:
+    resp = http.get(url, params=params, headers=headers)
+    if resp.status_code == 404:
         return None
-    if resp.status_code != 200:
-        return None
-    try:
-        return resp.json()
-    except ValueError:
-        return None
+    resp.raise_for_status()
+    data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("Expected a source record object")
+    return data
+
+
+def _results(data: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if data is None:
+        return []
+    results = data.get("results")
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise ValueError("Invalid OpenAlex results")
+    return results
 
 
 def paper_record(paper: str, http: httpx.Client) -> str:
@@ -75,12 +84,15 @@ def paper_record(paper: str, http: httpx.Client) -> str:
             "per_page": "1",
         },
     )
-    works = (found or {}).get("results") or []
-    if not works or not isinstance(works[0], dict):
+    works = _results(found)
+    if not works:
         return ""
     work = works[0]
+    authorships = work["authorships"]
+    if not isinstance(authorships, list):
+        raise ValueError("Invalid OpenAlex authorships")
     ids = []
-    for a in (work.get("authorships") or [])[:MAX_AUTHORS]:
+    for a in authorships[:MAX_AUTHORS]:
         aid = str(((a or {}).get("author") or {}).get("id") or "").rsplit("/", 1)[-1]
         if re.fullmatch(r"A\d+", aid):
             ids.append(aid)
@@ -98,11 +110,7 @@ def paper_record(paper: str, http: httpx.Client) -> str:
                 "per_page": "100",
             },
         )
-        by_id = {
-            str(a.get("id") or "").rsplit("/", 1)[-1]: a
-            for a in (got or {}).get("results") or []
-            if isinstance(a, dict)
-        }
+        by_id = {str(a["id"]).rsplit("/", 1)[-1]: a for a in _results(got)}
         for aid in ids:  # in the paper's author order
             a = by_id.get(aid)
             if a is None:
@@ -120,23 +128,20 @@ def paper_record(paper: str, http: httpx.Client) -> str:
             lines.append(f"- {_clean(a.get('display_name'))}: " + ", ".join(parts))
     if not lines:
         return ""
-    total = len(work.get("authorships") or [])
+    total = len(authorships)
     head = f"Authors' records in OpenAlex (first {len(ids)} of {total}; matched by name, can err):"
     return "\n".join([head, *lines])[:MAX_CHARS]
 
 
 def owner_record(full_name: str, http: httpx.Client, now: datetime | None = None) -> str:
-    """The GitHub account that owns a repository, or "" when it cannot be read."""
+    """The GitHub account that owns a repository, or "" when GitHub does not know it."""
     login = full_name.split("/", 1)[0]
     if not re.fullmatch(r"[\w.-]{1,60}", login):
-        return ""
+        raise ValueError("Invalid GitHub login")
     u = _get(http, GITHUB_USER.format(login=login))
-    if not isinstance(u, dict) or not u.get("created_at"):
+    if u is None:
         return ""
-    try:
-        created = datetime.fromisoformat(str(u["created_at"]).replace("Z", "+00:00"))
-    except ValueError:
-        return ""
+    created = datetime.fromisoformat(str(u["created_at"]).replace("Z", "+00:00"))
     years = ((now or datetime.now(UTC)) - created).days / 365.25
     kind = "organisation" if u.get("type") == "Organization" else "user"
     parts = [

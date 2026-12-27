@@ -38,6 +38,10 @@ from .errtext import error_text, plain
 PROJECT = "spinsat"
 SUBSCRIPTION = f"projects/{PROJECT}/subscriptions/avatar-alerts"
 MAX_MESSAGES = 50  # one pass; what is left waits for the next one
+# With nothing waiting, Google holds the call open, and the job pays for every second of that (live,
+# its runs average over Cloud Run's one-minute minimum). A message handed over as this gives up comes
+# again at the next pass.
+PULL_TIMEOUT = httpx.Timeout(15.0, read=5.0)
 # How long a machine that still runs, or could not be looked up, is given before the owner hears. The
 # project's own auto-stop acts on the same alert.
 PATIENCE = timedelta(minutes=10)
@@ -85,6 +89,7 @@ class Cloud:
                 f"https://pubsub.googleapis.com/v1/{SUBSCRIPTION}:pull",
                 headers=self._headers,
                 json={"maxMessages": MAX_MESSAGES},
+                timeout=PULL_TIMEOUT,
             )
         except httpx.ReadTimeout:
             return []  # with nothing waiting, Google holds the call open

@@ -191,6 +191,7 @@ def test_not_set_up_is_quiet_until_it_has_worked() -> None:
 
 def test_nothing_waiting_holds_the_call_open() -> None:
     def slow(r: httpx.Request) -> httpx.Response:
+        assert r.extensions["timeout"]["read"] <= 5  # the job pays for the wait
         raise httpx.ReadTimeout("nothing yet")
 
     cloud = ca.Cloud("t", httpx.Client(transport=httpx.MockTransport(slow)))

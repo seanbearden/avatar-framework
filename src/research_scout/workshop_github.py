@@ -256,6 +256,25 @@ class GitHub:
         found = self._comments(full_name, number, since)
         return [c for c in found if c.get("author_association") in ours]
 
+    def maintainers_reviews(self, full_name: str, number: int) -> list[dict[str, Any]]:
+        """What the project's own people said in reviews of one pull request."""
+        ours = ("OWNER", "MEMBER", "COLLABORATOR")
+        found = self.pull_reviews(full_name, number)
+        return [r for r in found if r.get("author_association") in ours]
+
+    def own_pull(self, full_name: str, branch: str) -> str:
+        """The address of the pull request this account made from a branch, open or closed, or ""."""
+        params = {"head": f"{self.login}:{branch}", "state": "all"}
+        found = self._json("GET", f"/repos/{full_name}/pulls", params=params)
+        return str(found[0]["html_url"]) if found else ""
+
+    def has_branch(self, full_name: str, branch: str) -> bool:
+        r = self._req("GET", f"/repos/{full_name}/git/ref/heads/{branch}")
+        if r.status_code == 404:
+            return False
+        r.raise_for_status()
+        return bool(r.json()["ref"])
+
     def issues_like(self, full_name: str, words: list[str]) -> list[dict[str, Any]]:
         """Issues there, open or closed, that hold any of these words (at most five)."""
         if not words:
@@ -317,6 +336,13 @@ class GitHub:
             if {"", ".", ".."} & set(parts) or parts[0] == ".github":
                 raise ValueError(f"the workshop does not write {path}")
         base = self._json("GET", f"/repos/{fork}/git/commits/{base_sha}")
+        now = self._json(
+            "GET", f"/repos/{fork}/git/trees/{base['tree']['sha']}", params={"recursive": "1"}
+        )
+        modes = {t["path"]: t.get("mode") for t in now.get("tree", [])}
+        for path in files:
+            if modes.get(path) == "120000":
+                raise ValueError(f"{path} is a link, and its text would become where it points")
         entries = []
         for path, content in files.items():
             blob = self._json(
@@ -324,7 +350,9 @@ class GitHub:
                 f"/repos/{fork}/git/blobs",
                 json={"content": content, "encoding": "utf-8"},
             )
-            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+            # A script stays one that can be run.
+            mode = "100755" if modes.get(path) == "100755" else "100644"
+            entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
         tree = self._json(
             "POST",
             f"/repos/{fork}/git/trees",

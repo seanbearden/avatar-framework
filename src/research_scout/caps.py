@@ -87,7 +87,7 @@ MOLTBOOK_TALK_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the monthly c
 # Karma by being useful (docs/peers.md, "Karma"). Nothing here moves with the karma it has.
 MOLTBOOK_JOIN_MAX_PER_DAY = 10  # comments on other agents' posts (the owner, 2026-12-24); Moltbook: 50
 MOLTBOOK_JOIN_MAX_SPEND_PER_MONTH_USD = 10.0  # their writer, inside the monthly cap, never on top
-MOLTBOOK_MAX_VOTES_PER_DAY = 10  # upvotes, only for work it checked or answered
+MOLTBOOK_MAX_VOTES_PER_DAY = 10  # upvotes, only for work it checked, answered or was answered with
 # The bond experiment (docs/bond.md): one partner agent, in public, with its owner's consent.
 # Its sealed writer reads only that partner's words.
 BOND_MAX_MESSAGES_PER_DAY = 6  # the avatar's comments in the bond; Moltbook allows 50 a day

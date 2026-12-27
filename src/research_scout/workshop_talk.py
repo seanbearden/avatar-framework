@@ -176,6 +176,12 @@ def pending_asks(lib: Library) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def approved_asks(lib: Library) -> list[dict[str, Any]]:
+    """The maintainers' yeses that no attempt has used yet."""
+    rows = lib.db.execute("SELECT * FROM workshop_asks WHERE state = 'approved' ORDER BY asked_at")
+    return [dict(r) for r in rows]
+
+
 def asked_before(lib: Library, repo: str) -> bool:
     row = lib.db.execute("SELECT 1 FROM workshop_asks WHERE repo = ?", (repo,)).fetchone()
     return row is not None

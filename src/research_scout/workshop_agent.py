@@ -30,7 +30,7 @@ from langgraph.graph import END, START, StateGraph
 from . import fence, retries
 from .fence import clean_text as clean_text
 from .ledger import BudgetExceeded, Ledger, estimate_tokens, price
-from .workshop_sandbox import Sandbox, SandboxJob, SandboxResult
+from .workshop_sandbox import Sandbox, SandboxJob, SandboxResult, runnable
 
 MAX_TREE_PATHS = 1500
 MAX_FILES_TO_READ = 8
@@ -426,12 +426,17 @@ def build_fixer(
                 **failed(state, f"The patch was refused: {exc}"),
             }
         tests = [
-            str(t) for t in out.get("tests", []) if str(t).split("::")[0] in tree_set | set(files)
+            str(t)
+            for t in out.get("tests", [])
+            if str(t).split("::")[0] in tree_set | set(files) and runnable(str(t))
         ]
         if not tests:
             if tries >= max_tries:
                 return {"done": Fix("invalid", "no runnable test named", tries=tries)}
-            problem = "Name at least one test file that exists."
+            problem = (
+                "Name at least one test file that exists, as path/test_x.py or "
+                "path/test_x.py::TestClass::test_name, without parameters."
+            )
             return {"tries": tries, "draft": draft, **failed(state, problem)}
         return {
             "files": files,
@@ -527,7 +532,8 @@ def fix_issue(**kw: Any) -> Fix:
         fix: Fix = state.get("done") or Fix("error", "the loop ended without a result")
     except BudgetExceeded as exc:
         fix = Fix("budget", str(exc))
-    except (ValueError, KeyError, json.JSONDecodeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        # TypeError and AttributeError: JSON of another shape than asked for, such as a null list.
         fix = Fix("error", f"{type(exc).__name__}: {exc}"[:500])
     fix.usd = round(budget.spent, 4)
     return fix

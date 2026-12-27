@@ -34,6 +34,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -49,7 +50,13 @@ SCRIPT_TIMEOUT_S = 600
 SCRIPT_INSTALL_TIMEOUT_S = 180  # per attempt; there are up to four
 SCRIPT_TESTS_TIMEOUT_S = 180
 SCRIPT_PACKAGES = frozenset({"numpy", "scipy"})
-_SAFE_TEST = re.compile(r"^[A-Za-z0-9_./-]+\.py(::[A-Za-z0-9_\[\]-]+)?$")
+_SAFE_TEST = re.compile(r"^[A-Za-z0-9_./-]+\.py(::[A-Za-z0-9_\[\]-]+)*$")
+_NO_EXTRA = "does not provide the extra"  # pip's warning, and it still exits 0
+
+
+def runnable(test: str) -> bool:
+    """A test file, or one test in it: tests/test_x.py::TestClass::test_name."""
+    return bool(_SAFE_TEST.match(test)) and ".." not in test.split("/")
 
 
 @dataclass
@@ -90,7 +97,7 @@ class SandboxJob:
         if not re.fullmatch(r"[0-9a-f]{40}", self.sha):
             raise ValueError("sha must be a full commit id")
         for t in self.tests:
-            if not _SAFE_TEST.match(t) or ".." in t.split("/"):
+            if not runnable(t):
                 raise ValueError(f"not a test path: {t!r}")
         for p in self.files:
             parts = p.split("/")
@@ -216,15 +223,33 @@ def _clean_env(venv: Path) -> dict[str, str]:
     return env
 
 
+def _extras(root: Path) -> set[str] | None:
+    """The extras pyproject.toml lists, or None when they are said somewhere else."""
+    try:
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        if "optional-dependencies" in project.get("dynamic", []):
+            return None
+        return {str(e).lower() for e in project.get("optional-dependencies", {})}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _installed(step: StepResult) -> bool:
+    """pip only warns about an extra that does not exist and installs the rest: not that one."""
+    return step.exit_code == 0 and _NO_EXTRA not in step.tail
+
+
 def _install_argvs(root: Path) -> list[list[str]]:
     """Install the project and pytest. Extras are tried in order and the first that works wins,
-    so the order is: test extras, dev extras, plain."""
+    so the order is: test extras, dev extras, plain. Extras the project plainly does not have are
+    left out."""
     if (root / "pyproject.toml").exists() or (root / "setup.py").exists():
+        extras = ["test", "tests", "dev"]
+        if (named := _extras(root)) is not None:
+            extras = [e for e in extras if e in named]
         return [
-            ["python", "-m", "pip", "install", "-q", "-e", ".[test]"],
-            ["python", "-m", "pip", "install", "-q", "-e", ".[tests]"],
-            ["python", "-m", "pip", "install", "-q", "-e", ".[dev]"],
-            ["python", "-m", "pip", "install", "-q", "-e", "."],
+            ["python", "-m", "pip", "install", "-q", "-e", where]
+            for where in (*(f".[{e}]" for e in extras), ".")
         ]
     for req in ("requirements-dev.txt", "requirements-test.txt", "requirements.txt"):
         if (root / req).exists():
@@ -313,7 +338,7 @@ def run_job(job: SandboxJob, workdir: Path, archive: bytes | None = None) -> San
     for argv in argvs:
         step = _run("install " + argv[-1], argv, root, INSTALL_TIMEOUT_S, env)
         setup.append(step)
-        if step.exit_code == 0:
+        if _installed(step):
             installed = True
             break
     if not installed and argvs:
@@ -372,7 +397,11 @@ def run_script(job: SandboxJob, workdir: Path) -> SandboxResult:
         argvs = _install_argvs(root)
         if not argvs:
             return failed("the project has nothing to install with pip")
-        if not any(did("install " + a[-1], a, root, SCRIPT_INSTALL_TIMEOUT_S, env) for a in argvs):
+        if not any(
+            did("install " + a[-1], a, root, SCRIPT_INSTALL_TIMEOUT_S, env)
+            and _installed(setup[-1])
+            for a in argvs
+        ):
             return failed("the project did not install")
         if job.tests and did("pytest", [*pip, "pytest"], root, 180, env):
             tests = ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *job.tests]

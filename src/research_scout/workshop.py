@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import caps
@@ -341,9 +342,15 @@ def read_policy(gh: Any, repo: str, meta: dict[str, Any]) -> Verdict:
         text = gh.file(repo, path)
         if text:
             files[path] = text[:60_000]
-    if not any(p for p in files if "CONTRIBUTING" in p.upper() or "AI_POLICY" in p.upper()):
+    # What the project does not say itself, its organisation may. One file does not stand in for
+    # the other: a project with its own CONTRIBUTING.md is still under the owner's AI policy.
+    have = " ".join(files).upper()
+    org_files: tuple[str, ...] = () if "AI_POLICY" in have else ("AI_POLICY.md",)
+    if "CONTRIBUTING" not in have:
+        org_files += ("CONTRIBUTING.md", ".github/CONTRIBUTING.md")
+    if org_files:
         org = repo.split("/")[0] + "/.github"
-        for path in ("CONTRIBUTING.md", "AI_POLICY.md", ".github/CONTRIBUTING.md"):
+        for path in org_files:
             try:
                 text = gh.file(org, path)
             except Exception:  # noqa: BLE001 - most owners have no .github repository
@@ -499,7 +506,7 @@ def run_workshop(
         if rev.get("comment"):
             result["said"].append(rev["comment"])
 
-    # 2. Answers to its questions.
+    # 2. Answers to its questions. A yes keeps until it can be used: a limit below may stop today.
     approved = check_asks(lib, gh, cfg, now)
     result["asks"] = {"approved": len(approved), "pending": len(talk.pending_asks(lib))}
 
@@ -544,7 +551,17 @@ def run_workshop(
                 and talk.comments_today(lib, now) < cfg.max_comments_per_day
                 and not claimed(gh.issue_comments(cand.repo, cand.number), now)
             ):
-                url = gh.comment(cand.repo, cand.number, talk.ask_text(cfg.login))
+                try:
+                    url = gh.comment(cand.repo, cand.number, talk.ask_text(cfg.login))
+                except httpx.HTTPError as exc:
+                    # Locked, or closed to newcomers. Written down, or this same issue would end
+                    # every run from now on. A lost reply may have been posted: it counts as asked.
+                    talk.record_ask(lib, cand.repo, cand.number, "", now)
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        ask = {"repo": cand.repo, "issue_number": cand.number}
+                        talk.set_ask(lib, ask, "expired", now)
+                    skipped["could not ask there"] = skipped.get("could not ask there", 0) + 1
+                    continue
                 talk.record_ask(lib, cand.repo, cand.number, url, now)
                 talk.record_comment(
                     lib, url=url, repo=cand.repo, number=cand.number, kind="ask", now=now
@@ -568,6 +585,9 @@ def run_workshop(
             result["error"] = error_text(exc)  # an outage: the issue stays open to a later run
             break
         today_left -= float(out.get("usd", 0.0))
+        if out["status"] == "no_budget":
+            result["why"] = "the budget is spent"
+            break
         if was_approved:
             talk.set_ask(lib, {"repo": cand.repo, "issue_number": cand.number}, "used", now)
         result["attempts"].append(out)
@@ -624,6 +644,9 @@ def attempt(
         min_confidence=cfg.min_review_confidence,
         template=verdict.template,
     )
+    if fix.status == "budget" and not fix.usd:
+        # Nothing was tried, so the issue stays open to a later run.
+        return {"issue": cand.url, "status": "no_budget", "usd": 0.0}
     if fix.status != "ready":
         record_attempt(lib, issue=issue, topic=cand.topic, fix=fix, now=now)
         return {"issue": cand.url, "status": fix.status, "usd": fix.usd}
@@ -663,22 +686,27 @@ def attempt(
 
 
 def check_asks(lib: Library, gh: Any, cfg: WorkshopConfig, now: datetime) -> list[Candidate]:
-    """Settle pending questions. A no excludes the project for good; a yes becomes work."""
+    """Settle pending questions. A no excludes the project for good; a yes becomes work, and is
+    read again on every run until it was used: they may have closed the issue or changed their
+    mind since."""
     approved: list[Candidate] = []
-    for ask in talk.pending_asks(lib):
+    old = utc_iso(now - timedelta(days=cfg.ask_expire_days))
+    for ask in talk.approved_asks(lib) + talk.pending_asks(lib):
+        if ask["state"] == "approved" and (ask["decided_at"] or "") < old:
+            talk.set_ask(lib, ask, "expired", now)
+            continue
         try:
             state = talk.decide_ask(
                 gh, ask, login=cfg.login, now=now, expire_days=cfg.ask_expire_days
             )
+            issue = gh.issue(ask["repo"], ask["issue_number"]) if state == "approved" else {}
         except Exception:  # noqa: BLE001 - try again next run
             continue
-        if state == "asked":
-            continue
-        talk.set_ask(lib, ask, state, now)
+        if state != ask["state"]:
+            talk.set_ask(lib, ask, state, now)
         if state == "declined":
             talk.exclude_forever(lib, ask["repo"], now, "a maintainer said no")
         if state == "approved":
-            issue = gh.issue(ask["repo"], ask["issue_number"])
             approved.append(
                 Candidate(
                     ask["repo"],
@@ -691,6 +719,11 @@ def check_asks(lib: Library, gh: Any, cfg: WorkshopConfig, now: datetime) -> lis
                 )
             )
     return approved
+
+
+def _feedback_seen(lib: Library, url: str, until: str) -> None:
+    lib.db.execute("UPDATE workshop_prs SET feedback_seen = ? WHERE url = ?", (until, url))
+    lib.db.commit()
 
 
 def revise_one(
@@ -721,22 +754,25 @@ def revise_one(
         if not feedback:
             continue
         newest = max(f["at"] for f in feedback)
-        lib.db.execute(
-            "UPDATE workshop_prs SET feedback_seen = ? WHERE url = ?", (newest, pr["url"])
-        )
-        lib.db.commit()
         if any(talk.says_stop(f["text"]) for f in feedback):
+            _feedback_seen(lib, pr["url"], newest)
             talk.exclude_forever(lib, pr["repo"], now, "a maintainer asked for no AI pull requests")
             return {"pr": pr["url"], "status": "told_to_stop"}
         if pr["revisions"] >= cfg.max_revisions_per_pr:
+            _feedback_seen(lib, pr["url"], newest)
             return {"pr": pr["url"], "status": "out_of_revisions"}
         if talk.comments_today(lib, now) >= cfg.max_comments_per_day:
-            return {"pr": pr["url"], "status": "comment_cap"}
-        changed = gh.pull_files(pr["repo"], pr["number"])
-        carry = {
-            p: t for p in changed if (t := gh.file(pr["fork"], p, ref=pr["branch"])) is not None
-        }
-        issue_data = gh.issue(pr["repo"], pr["issue_number"])
+            return {"pr": pr["url"], "status": "comment_cap"}  # unread still: tomorrow
+        try:
+            changed = gh.pull_files(pr["repo"], pr["number"])
+            carry = {
+                p: t for p in changed if (t := gh.file(pr["fork"], p, ref=pr["branch"])) is not None
+            }
+            issue_data = gh.issue(pr["repo"], pr["issue_number"])
+            tree = gh.tree(pr["repo"], pr["base_sha"])
+        except Exception:  # noqa: BLE001 - the review stays unread for the next run
+            continue
+        _feedback_seen(lib, pr["url"], newest)
         issue = Issue(
             repo=pr["repo"],
             number=pr["issue_number"],
@@ -749,7 +785,7 @@ def revise_one(
         try:
             fix = fix_issue(
                 issue=issue,
-                tree=gh.tree(pr["repo"], pr["base_sha"]),
+                tree=tree,
                 read=lambda p, _pr=pr, _c=carry: (
                     _c.get(p) or gh.file(_pr["fork"], p, ref=_pr["branch"])
                 ),
@@ -769,12 +805,11 @@ def revise_one(
         except Exception as exc:
             if classify(exc):
                 # Nothing was answered: the review counts as unread again, for the next run.
-                lib.db.execute(
-                    "UPDATE workshop_prs SET feedback_seen = ? WHERE url = ?",
-                    (since.isoformat(), pr["url"]),
-                )
-                lib.db.commit()
+                _feedback_seen(lib, pr["url"], since.isoformat())
             raise
+        if fix.status == "budget" and not fix.usd:
+            _feedback_seen(lib, pr["url"], since.isoformat())  # nothing was tried
+            return {"pr": pr["url"], "status": "revision_no_budget", "usd": 0.0}
         status = "revised" if fix.status == "ready" else f"revision_{fix.status}"
         out: dict[str, Any] = {"pr": pr["url"], "status": status, "usd": fix.usd}
         if fix.status == "ready":

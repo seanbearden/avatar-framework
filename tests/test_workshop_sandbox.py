@@ -489,3 +489,47 @@ def test_what_the_run_before_has_to_say(code: int, proves: bool) -> None:
 def test_a_path_written_another_way_is_refused(path: str) -> None:
     with pytest.raises(ValueError, match="not a writable path"):
         archive_job({path: "x"}).validate()
+
+
+# ---- extras -------------------------------------------------------------------------------
+
+
+def _tried(root: Path) -> list[str]:
+    return [a[-1] for a in ws._install_argvs(root)]
+
+
+def test_only_extras_the_project_has_are_tried(tmp_path: Path) -> None:
+    toml = tmp_path / "pyproject.toml"
+    toml.write_text('[project]\nname = "p"\n[project.optional-dependencies]\ndev = ["pytest"]\n')
+    assert _tried(tmp_path) == [".[dev]", "."]
+    toml.write_text('[project]\nname = "p"\n')
+    assert _tried(tmp_path) == ["."]
+    unknown = [".[test]", ".[tests]", ".[dev]", "."]
+    for text in ('[project]\ndynamic = ["optional-dependencies"]\n', "[tool.x]\n", "not toml"):
+        toml.write_text(text)
+        assert _tried(tmp_path) == unknown
+
+
+def test_an_extra_pip_only_warns_about_is_not_taken_for_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done: list[str] = []
+
+    def step(
+        name: str, argv: list[str], cwd: Path, timeout: int, env: dict[str, str]
+    ) -> ws.StepResult:
+        done.append(name)
+        if name == "checkout":
+            (cwd / "setup.py").write_text("")
+        missing = name in ("install .[test]", "install .[tests]")
+        said = "WARNING: p 0 does not provide the extra 'test'" if missing else ""
+        return ws.StepResult(name, 0, 0.0, said)
+
+    monkeypatch.setattr(ws, "_run", step)
+    job = ws.SandboxJob("https://github.com/o/r", SHA, {}, ["tests/test_a.py"])
+    assert ws.run_job(job, tmp_path / "a").ok
+    script = ws.SandboxJob("https://github.com/o/r", SHA, {}, [], script="print(1)")
+    assert ws.run_script(script, tmp_path / "b").ok
+    assert [n for n in done if n.startswith("install ")] == [
+        "install .[test]", "install .[tests]", "install .[dev]",
+    ] * 2  # fmt: skip

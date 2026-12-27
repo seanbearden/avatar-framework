@@ -50,6 +50,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/blobs.py`](../src/research_scout/blobs.py) | What the avatar needs from a bucket, and the two reads every service makes of one. |
 | [`research_scout/boundary.py`](../src/research_scout/boundary.py) | Boundary watch: say so whenever the avatar's limits get wider, whoever widened them. |
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |
+| [`research_scout/car_unlock.py`](../src/research_scout/car_unlock.py) | Unlock the owner's car by calling the avatar from any phone: a PIN on the keypad, then his voice (docs/car.md, "Unlock by phone"). |
 | [`research_scout/card_sign.py`](../src/research_scout/card_sign.py) | Signed A2A Agent Cards (A2A spec section 8.4; docs/ai-security.md). |
 | [`research_scout/claude_parse.py`](../src/research_scout/claude_parse.py) | One structured question to Claude over the Anthropic API: a prompt in, a checked object out. |
 | [`research_scout/clock.py`](../src/research_scout/clock.py) | The few ways this package writes, reads and cuts time, in one place. |
@@ -113,7 +114,8 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/skills/spend_by_purpose.py`](../src/research_scout/skills/spend_by_purpose.py) | Where the money went this week, by purpose and model. |
 | [`research_scout/skills_guard.py`](../src/research_scout/skills_guard.py) | What a skill the avatar wrote for itself may contain, checked before anything runs. |
 | [`research_scout/skills_live.py`](../src/research_scout/skills_live.py) | Merged skills go live without a deploy, and the safest ones merge themselves (docs/skills.md). |
-| [`research_scout/skills_runtime.py`](../src/research_scout/skills_runtime.py) | Run the avatar's merged skills inside the scout job (docs/skills.md). |
+| [`research_scout/skills_room.py`](../src/research_scout/skills_room.py) | The room a skill runs in: a process of its own that has nothing (docs/skills.md, "The room"). |
+| [`research_scout/skills_runtime.py`](../src/research_scout/skills_runtime.py) | Run the avatar's merged skills for the scout job (docs/skills.md). |
 | [`research_scout/sources/__init__.py`](../src/research_scout/sources/__init__.py) | Importing this package registers the built-in sources. |
 | [`research_scout/sources/arxiv.py`](../src/research_scout/sources/arxiv.py) | arXiv source via the public Atom API (export.arxiv.org). |
 | [`research_scout/sources/base.py`](../src/research_scout/sources/base.py) | Source plug-ins. |

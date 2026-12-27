@@ -22,8 +22,8 @@ once, as a literal. Its outside world is the read-only library and the hosts it 
 The hosts are public names, never an address, a Google endpoint or anything internal.
 
 This is a lint, not a sandbox: Python can be bent around any static check. The other locks are
-the sandbox the skill is first tested in (no secrets, no access), the small handle a running
-skill gets (skills_runtime.py) and, for a skill that does not merge itself (skills_live.py),
+the sandbox the skill is first tested in (no secrets, no access), the process of its own that a
+running skill gets, with no keys, files or network (skills_room.py) and, for a skill that does not merge itself (skills_live.py),
 the owner's review.
 """
 
@@ -31,15 +31,19 @@ from __future__ import annotations
 
 import ast
 import builtins
+import csv
 import dataclasses
+import decimal
 import enum
 import functools
 import importlib
 import operator
+import random
 import re
 import string
 import types
 import typing
+import zoneinfo
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -117,6 +121,12 @@ FORBIDDEN_NAMES = frozenset(
         "help",
         "type",
         "__builtins__",
+        # Nothing in a report needs these. Its process is killed when its time is up either way.
+        "BaseException",
+        "BaseExceptionGroup",
+        "GeneratorExit",
+        "KeyboardInterrupt",
+        "SystemExit",
     }
 )
 
@@ -134,9 +144,16 @@ MODULE_NAMES = {
     ),
     "pytest": frozenset({"approx", "param", "raises"}),
 }
-# Members of allowed modules that read attributes by name, evaluate text or patch a module.
+# Members of allowed modules that read attributes by name, evaluate text, patch a module or change
+# how a module works for the rest of the skill's process.
 _BANNED_MEMBERS: tuple[object, ...] = (
+    csv.field_size_limit,
     dataclasses.make_dataclass,
+    decimal.BasicContext,
+    decimal.DefaultContext,
+    decimal.ExtendedContext,
+    decimal.getcontext,
+    decimal.setcontext,
     enum.global_enum,
     functools.singledispatch,
     functools.singledispatchmethod,
@@ -144,9 +161,12 @@ _BANNED_MEMBERS: tuple[object, ...] = (
     functools.wraps,
     operator.attrgetter,
     operator.methodcaller,
+    random.seed,
+    random.setstate,
     string.Formatter,
     typing.ForwardRef,
     typing.get_type_hints,
+    zoneinfo.reset_tzpath,
     *(getattr(builtins, n) for n in FORBIDDEN_NAMES if hasattr(builtins, n)),
 )
 # Attributes that lead from a running generator, a caught error or a pytest report to a frame.
@@ -154,6 +174,7 @@ _FRAME_ATTRS = frozenset(
     {"ag_code", "ag_frame", "cr_await", "cr_code", "cr_frame", "f_back", "f_builtins", "f_code"}
     | {"f_globals", "f_locals", "frame", "gi_code", "gi_frame", "gi_yieldfrom", "obj", "tb"}
     | {"tb_frame", "tb_next", "traceback"}
+    | {"mro"}  # leads from Exception to BaseException
 )
 _NAMEDTUPLE = frozenset({"_asdict", "_fields", "_replace"})
 _IDENTITY = frozenset({"name", "version", "description", "gap", "hosts"})
@@ -230,14 +251,64 @@ def _imports(tree: ast.AST) -> list[tuple[str, int]]:
     return out
 
 
+@functools.cache
+def _taken() -> tuple[frozenset[str], frozenset[str]]:
+    """The private names, and the names that can be replaced, of every class in the modules a
+    skill may import and in the skill base.
+
+    `self` is only a name: any function may be handed any object under it. So a skill may not
+    read `self._evaluate` (a typing.ForwardRef runs text as code there) nor set `self.default`
+    (on json.JSONEncoder that would change JSON for the whole scout), whatever its own class has.
+    """
+    private: set[str] = set()
+    writable: set[str] = set()
+    classes: set[type] = {decimal.Context, random.Random}
+    for module in (*ALLOWED_IMPORTS, BASE):
+        held = vars(importlib.import_module(module)).values()
+        classes |= {c for v in held if isinstance(v, type) for c in (*v.__mro__, *type(v).__mro__)}
+    for c in classes:
+        private |= {n for n in dir(c) if n.startswith("_")}
+        # Python refuses to change the classes built into it; the others it lets anyone change.
+        # The flags are Py_TPFLAGS_HEAPTYPE and Py_TPFLAGS_IMMUTABLETYPE.
+        if c is decimal.Context or (c.__flags__ & 1 << 9 and not c.__flags__ & 1 << 8):
+            writable |= set(vars(c))
+    return frozenset(private), frozenset(writable)
+
+
+def _own_names(tree: ast.AST) -> frozenset[str]:
+    """What the file itself defines or sets, so `self._x` can be looked up."""
+    set_here = {
+        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and _is_set(n)
+    }  # fmt: skip
+    return frozenset(set_here | set(_bound(tree)))
+
+
+def _is_set(n: ast.Attribute) -> bool:
+    return not isinstance(n.ctx, ast.Load)
+
+
+def _time_limit(node: ast.AST, where: str) -> None:
+    """Nothing that swallows an exception whole: a skill that fails must be seen to fail."""
+    if isinstance(node, ast.ExceptHandler) and node.type is None:
+        raise GuardError(f"{where}: a bare `except:` is not allowed; name what it catches")
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if node.name in ("__exit__", "__aexit__"):
+            raise GuardError(f"{where}: `{node.name}` is not allowed")
+    if isinstance(node, (ast.Try, ast.TryStar)):
+        for n in (x for stmt in node.finalbody for x in ast.walk(stmt)):
+            if isinstance(n, (ast.Return, ast.Break, ast.Continue)):
+                raise GuardError(f"{where}: no return, break or continue inside `finally`")
+
+
 def _forbidden(tree: ast.AST, where: str) -> None:
+    mine = _own_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             raise GuardError(f"{where}: `{node.id}` is not allowed in a skill")
         if isinstance(node, ast.Name) and node.id.startswith("__"):
             raise GuardError(f"{where}: dunder name `{node.id}` is not allowed")
         if isinstance(node, ast.Attribute):
-            _attribute(node, where)
+            _attribute(node, where, mine)
         if isinstance(node, ast.alias) and node.asname and node.asname in FORBIDDEN_NAMES:
             raise GuardError(f"{where}: import alias `{node.asname}` is not allowed")
         if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -247,8 +318,11 @@ def _forbidden(tree: ast.AST, where: str) -> None:
         if isinstance(node, ast.MatchClass):
             for attr in node.kwd_attrs:
                 _attr_name(attr, where)
+                if attr.startswith("_") and attr not in _NAMEDTUPLE:
+                    raise GuardError(f"{where}: private attribute `{attr}` is not allowed")
                 if attr in ("format", "format_map"):
                     raise GuardError(f"{where}: `{attr}` in a pattern is not allowed")
+        _time_limit(node, where)
     _formats(tree, where)
 
 
@@ -259,13 +333,21 @@ def _attr_name(attr: str, where: str) -> None:
         raise GuardError(f"{where}: attribute `{attr}` is not allowed")
 
 
-def _attribute(node: ast.Attribute, where: str) -> None:
+def _attribute(node: ast.Attribute, where: str, mine: frozenset[str]) -> None:
     _attr_name(node.attr, where)
     own = isinstance(node.value, ast.Name) and node.value.id in ("self", "cls")
     if node.attr.startswith("_") and not own and node.attr not in _NAMEDTUPLE:
         raise GuardError(f"{where}: private attribute `{node.attr}` is not allowed")
-    if not isinstance(node.ctx, ast.Load) and (not own or node.attr in _IDENTITY):
+    if _is_set(node) and (not own or node.attr in _IDENTITY):
         raise GuardError(f"{where}: may set attributes only on self, not `{node.attr}`")
+    private, writable = _taken()
+    if node.attr.startswith("_") and node.attr not in _NAMEDTUPLE:
+        if node.attr in private:
+            raise GuardError(f"{where}: `{node.attr}` is a library's own name, use another")
+        if node.attr not in mine:
+            raise GuardError(f"{where}: `{node.attr}` is not defined in this file")
+    if _is_set(node) and node.attr in writable:
+        raise GuardError(f"{where}: `{node.attr}` is a library's own name, use another")
 
 
 def _plain_format(text: str) -> bool:

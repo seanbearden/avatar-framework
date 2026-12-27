@@ -4,7 +4,7 @@
 on `main` through the avatar's GitHub token and loads any skill the image does not have yet. A
 module is loaded only if it passes the same guard as a skill pull request (`check_module`), so
 what runs this way can do no more than a skill in the image could: read the library, read the
-hosts it lists. A module that fails the guard or does not import is skipped and reported.
+hosts it lists. A module that fails the guard is skipped and reported.
 
 **Auto-merge.** `.github/workflows/skill-automerge.yml` runs after CI passes on a skill pull
 request and calls `eligible` here, from a checkout of `main`, never of the pull request: the pull
@@ -22,10 +22,7 @@ merges only when all of these hold, and otherwise leaves the pull request for th
 from __future__ import annotations
 
 import base64
-import importlib.util
 import json
-import sys
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -35,7 +32,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .settings import SECTIONS, load_yaml, validated
-from .skills.base import SKILLS
 from .skills_guard import (
     DOC_DIR,
     SKILL_DIR,
@@ -43,12 +39,13 @@ from .skills_guard import (
     GuardError,
     SkillFiles,
     card_path,
-    check_module,
     check_skill,
 )
+from .skills_runtime import SkillSource, read_skill
 
 AVATAR_LOGIN = "avatar-account"
 BRANCH_PREFIX = "avatar-skill/"
+GATE_ACTOR = "github-actions[bot]"  # who merges what merges itself (skill-automerge.yml)
 MAX_AUTOMERGE_PER_WEEK = 2  # a reviewed commit raises it
 
 
@@ -71,8 +68,11 @@ def load_automerge_config(path: Path) -> AutomergeConfig:
 Get = Callable[[str, dict[str, Any] | None], Any]  # GitHub REST GET, path -> JSON
 
 
-def load_from_main(get: Get, repo: str, *, ref: str = "main") -> dict[str, Any]:
-    """Load skills merged to `ref` that this image lacks. Returns {"loaded": [...], "skipped": {}}."""
+def load_from_main(
+    get: Get, repo: str, skills: dict[str, SkillSource], *, ref: str = "main"
+) -> dict[str, Any]:
+    """Add to `skills` what was merged to `ref` and is not in it. Nothing is executed: a skill runs
+    in its own process (skills_room.py). Returns {"loaded": [...], "skipped": {}}."""
     out: dict[str, Any] = {"loaded": [], "skipped": {}}
     listing = get(f"/repos/{repo}/contents/{SKILL_DIR}", {"ref": ref})
     names = sorted(
@@ -83,29 +83,13 @@ def load_from_main(get: Get, repo: str, *, ref: str = "main") -> dict[str, Any]:
         and e.get("name", "").endswith(".py")
         and e["name"] not in ("__init__.py", "base.py")
     )
-    tmp = Path(tempfile.mkdtemp(prefix="skills-live-"))
     for name in names:
-        if name in SKILLS or f"research_scout.skills.{name}" in sys.modules:
+        if name in skills:
             continue
         try:
             got = get(f"/repos/{repo}/contents/{SKILL_DIR}/{name}.py", {"ref": ref})
             text = base64.b64decode(got["content"]).decode("utf-8")
-            check_module(name, text)
-            path = tmp / f"{name}.py"
-            path.write_text(text, encoding="utf-8")
-            full = f"research_scout.skills.{name}"
-            spec = importlib.util.spec_from_file_location(full, path)
-            if spec is None or spec.loader is None:
-                raise ImportError("no loader")
-            mod = importlib.util.module_from_spec(spec)
-            sys.modules[full] = mod
-            try:
-                spec.loader.exec_module(mod)
-            except BaseException:
-                sys.modules.pop(full, None)
-                raise
-            if name not in SKILLS:
-                raise ImportError("it did not register a skill")
+            skills[name] = read_skill(name, text)
             out["loaded"].append(name)
         except Exception as exc:  # noqa: BLE001 - one bad module never stops the others
             out["skipped"][name] = f"{type(exc).__name__}: {exc}"[:300]
@@ -153,6 +137,13 @@ def _paged(get: Get, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if len(batch) < 100:
             break
     return out
+
+
+def _by_itself(get: Get, repo: str, number: int) -> bool:
+    """Who merged it stands on the pull request's own page. Its text says so too, but the avatar's
+    account can edit that."""
+    merged_by = get(f"/repos/{repo}/pulls/{number}", None).get("merged_by") or {}
+    return str(merged_by.get("login") or "").lower() == GATE_ACTOR
 
 
 def eligible(
@@ -210,7 +201,7 @@ def eligible(
         if p["head"]["ref"].startswith(BRANCH_PREFIX)
         and p.get("merged_at")
         and datetime.fromisoformat(p["merged_at"].replace("Z", "+00:00")) >= since
-        and "Merged automatically" in (p.get("body") or "")
+        and _by_itself(get, repo, int(p["number"]))
     ]
     if len(merged) >= cfg.max_per_week:
         return Verdict(False, f"{len(merged)} skill(s) merged themselves this week", n)

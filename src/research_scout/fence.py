@@ -26,10 +26,15 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
-# Tag characters, zero-width characters, word joiner, BOM, bidirectional controls.
+# What Unicode says a reader does not see (Default_Ignorable_Code_Point, and the interlinear marks):
+# tag characters, zero-width characters, joiners, fillers, soft hyphens, bidirectional controls.
 INVISIBLE = re.compile(
-    "[\U000e0000-\U000e007f\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e\u2066-\u2069]"
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff9-\ufffb"
+    "\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
+# These two are as unseen, but an ordinary emoji carries one, so they do not count as hiding.
+_EMOJI_STYLE = re.compile("[\ufe0e\ufe0f]")
 # A message of the avatar's own that signs someone in or holds a key: /speaker link, and the links
 # of /video, /face, /contacts, /linkedin, /car, Schwab's sign-in and Gmail's forwarding question.
 _KEY = re.compile(
@@ -83,13 +88,17 @@ _ALL = _tag_pattern(FENCE_TAGS)
 _SUSPECT = _tag_pattern(t for t in FENCE_TAGS if t not in ("title", "meta", "text"))
 
 
+def _drop_unseen(text: str) -> str:
+    return _EMOJI_STYLE.sub("", INVISIBLE.sub("", text))
+
+
 def clean(text: str, tags: Iterable[str] | None = None) -> str:
     """The text with invisible characters dropped and look-alike fence tags removed.
 
     `tags` narrows which tags count: code shown to the workshop keeps its own `<title>` and
     `<text>` elements and loses only `<untrusted>`, the fence it sits in."""
     pattern = _ALL if tags is None else _tag_pattern(tags)
-    text = INVISIBLE.sub("", text or "")
+    text = _drop_unseen(text or "")
     while (shorter := pattern.sub("", text)) != text:  # taking one out can leave another
         text = shorter
     return text
@@ -101,7 +110,7 @@ def signals(text: str) -> list[str]:
     out = []
     if TAG_BLOCK.search(text):
         out.append("hidden tag characters")
-    elif INVISIBLE.search(text):
+    elif INVISIBLE.search(text.replace("\u00ad", "")):  # pages and PDFs are full of soft hyphens
         out.append("invisible characters")
     if _SUSPECT.search(text):
         out.append("tries to close or open a prompt fence")
@@ -119,7 +128,7 @@ def normalize(text: str) -> str:
     """What a reader sees: compatibility forms folded (fullwidth digits are digits) and
     invisible characters gone, curly apostrophes straight (phones and models type them). Guards
     match on this, so "6\u200b1\u200b9" is still a number and "don\u2019t" is still "don't"."""
-    return _APOSTROPHE.sub("'", INVISIBLE.sub("", unicodedata.normalize("NFKC", text or "")))
+    return _APOSTROPHE.sub("'", _drop_unseen(unicodedata.normalize("NFKC", text or "")))
 
 
 def unmask(text: str) -> str:

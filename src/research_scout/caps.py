@@ -130,6 +130,7 @@ WORKSHOP_MAX_PENDING_ASKS = 5
 SKILLS_MAX_PER_RUN = 20
 SKILL_MAX_SECONDS = 60
 SKILL_MAX_FETCHES = 10
+SKILL_MAX_MEMORY_MB = 128  # each of a skill's two processes; the scout job has 512 in all
 # Building them: pull requests to this repository from the avatar's account, which the owner merges.
 # Config can lower these; only a reviewed commit raises them.
 SKILLS_MAX_PRS_PER_WEEK = 2

@@ -14,6 +14,8 @@ The audit keeps the last boundary it saw in a cursor and compares. What counts a
 - a limit (`max_*`, `*_per_day`, `*cap*`, `*budget*`, `*usd*` and the like) that went up, or a
   floor (`min_*`, `*threshold*`) that went down;
 - an entry added under an allow-list (`hosts`, `repos`, `domains`, `targets`, `allowed*`, ...);
+- what the avatar may do without asking (`eligible_kinds`), and the numbers in trust.yaml that say
+  how sure it must be of itself first;
 - any other true/false setting that changed, since its direction cannot be read from its name.
 
 Reads files and the environment only: no model, no network.
@@ -37,11 +39,18 @@ LOG_KEEP = 40
 
 _SWITCH = re.compile(r"(^|_)enabled$")
 _LIMIT = re.compile(
-    r"(^max_|_max$|_max_|^max$|_per_(run|job|hour|day|week|month)|cap|budget|limit|quota|usd|turns)"
+    r"(^max_|_max$|_max_|^max$|_per_(run|job|hour|day|week|month)|cap|budget|limit|quota|usd|turns"
+    r"|_per_skill$|^trust:(alpha|bank|credit_undos|account_undos|ask_minutes)$)"
 )
-_FLOOR = re.compile(r"(^min_|_min$|_min_|threshold|floor)")
+_FLOOR = re.compile(r"(^min_|_min$|_min_|threshold|floor|^trust:(audit_rate|undo_minutes)$)")
 _LIST = re.compile(
-    r"(hosts?|repos|domains|targets|allow|senders|owners|recipients?|sites|scopes|tools)"
+    r"(hosts?|repos|domains|targets|allow|senders|owners|recipients?|sites|scopes|tools|eligible)"
+)
+
+# How sure the avatar must be of itself before it acts alone (trust.py). Their names say nothing
+# elsewhere: `alpha` is a rate in the lab.
+_ALONE = frozenset(
+    {"alpha", "bank", "credit_undos", "account_undos", "audit_rate", "ask_minutes", "undo_minutes"}
 )
 
 Leaf = bool | int | float | str | list[str]
@@ -71,10 +80,17 @@ def _flatten(data: dict[str, Any], prefix: str) -> dict[str, Leaf]:
     return out
 
 
+def _key(path: str) -> str:
+    """The setting's own name, lower case; for `_ALONE` in trust.yaml with the file's in front."""
+    file, _, dotted = path.partition(":")
+    key = dotted.rsplit(".", 1)[-1].lower()
+    return f"trust:{key}" if file == "trust" and key in _ALONE else key
+
+
 def _watched(path: str, value: Leaf) -> bool:
     """Is this leaf part of the boundary? Prose, prompts and tuning numbers are not."""
     segments = path.split(":", 1)[-1].split(".")
-    key = segments[-1].lower()
+    key = _key(path)
     if isinstance(value, bool):
         return True
     if isinstance(value, int | float):
@@ -123,11 +139,13 @@ def compare(before: dict[str, Leaf], after: dict[str, Leaf]) -> list[Change]:
     wide (a switch that arrives on, an allow-list entry that arrives) counts; a new limit does
     not, since there is no earlier value it went past."""
     changes: list[Change] = []
-    for path in sorted(set(before) | set(after)):
+    # The first audit after trust.yaml's numbers came to be watched only records them.
+    started = {"trust:eligible_kinds"} if "trust:alpha" not in before else set()
+    for path in sorted((set(before) | set(after)) - started):
         old, new = before.get(path), after.get(path)
         if old == new:
             continue
-        key = path.rsplit(".", 1)[-1].split(":")[-1].lower()
+        key = _key(path)
         source = _source(path)
         if isinstance(new, list) or isinstance(old, list):
             was = set(old) if isinstance(old, list) else set()

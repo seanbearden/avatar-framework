@@ -10,8 +10,13 @@ skill comes through `ctx`:
   count-limited. No cookies, no credentials, no redirects to other hosts.
 - `ctx.now`: the time of the run, timezone-aware.
 
+A query or a fetch that fails raises `SkillError`.
+
 There is no model call, no file system, no environment, no secret and no other part of the
 avatar here, and the guard refuses a skill that imports one. Skills report; they do not act.
+
+A skill runs in a process of its own (skills_room.py) with a limit on its time (30 seconds) and its
+memory (128 MB), after which it is killed. What it prints goes nowhere.
 """
 
 from __future__ import annotations

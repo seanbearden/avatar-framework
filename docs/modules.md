@@ -54,6 +54,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/claude_parse.py`](../src/research_scout/claude_parse.py) | One structured question to Claude over the Anthropic API: a prompt in, a checked object out. |
 | [`research_scout/clock.py`](../src/research_scout/clock.py) | The few ways this package writes, reads and cuts time, in one place. |
 | [`research_scout/cloud.py`](../src/research_scout/cloud.py) | Cloud persistence for the library: one SQLite file in a Cloud Storage bucket. |
+| [`research_scout/cloud_alerts.py`](../src/research_scout/cloud_alerts.py) | Google Cloud's own alerts, told by the avatar instead of by email (docs/cloud-alerts.md). |
 | [`research_scout/collector_summary.py`](../src/research_scout/collector_summary.py) | What is waiting in the collector branch, for its draft pull request into main. |
 | [`research_scout/depth.py`](../src/research_scout/depth.py) | The ladder: from a one-line hook down to the source, one tap a rung, and how far he went. |
 | [`research_scout/details.py`](../src/research_scout/details.py) | Extra evidence for vetting, fetched only for the few items that are escalated. |
@@ -68,6 +69,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/flow.py`](../src/research_scout/flow.py) | The flow in numbers, and whether it has stopped. |
 | [`research_scout/gateway.py`](../src/research_scout/gateway.py) | Paid challengers from other labs, through Arena's gateway. |
 | [`research_scout/goal.py`](../src/research_scout/goal.py) | One goal a week, set from its weakest number. |
+| [`research_scout/groupchat.py`](../src/research_scout/groupchat.py) | One Telegram group in which the owner, people he adds and the avatar plan something together (docs/group.md). |
 | [`research_scout/held.py`](../src/research_scout/held.py) | The held pile: what the vetter called promising but thin, followed until it is settled. |
 | [`research_scout/httpd.py`](../src/research_scout/httpd.py) | What every web service here owes a stranger's request: an answer, whatever it holds. |
 | [`research_scout/interests.py`](../src/research_scout/interests.py) | the owner's interest model: a YAML file he writes and edits in plain words. |

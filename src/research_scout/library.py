@@ -188,9 +188,13 @@ class Library:
         now = _now()
         prev = self.db.execute("SELECT content_hash FROM items WHERE id=?", (item.id,)).fetchone()
         is_new = prev is None
-        if prev is not None and item.id.startswith("arxiv:") and item.source != "arxiv":
+        pointer = item.source == "scouting" or (
+            item.id.startswith("arxiv:") and item.source != "arxiv"
+        )
+        if prev is not None and pointer:
             # Another source pointing at a paper the library has. The paper stays as it is: two
             # sources wording one abstract differently would make it changed, and paid for, daily.
+            # So does anything a scouting round found that was here already.
             h = prev["content_hash"]
         changed = (not is_new) and prev["content_hash"] != h
         row = (
@@ -245,11 +249,12 @@ class Library:
 
     def known_repos(self, source: str = "github") -> dict[str, tuple[int | None, str]]:
         """Every repository the library has from a source: its stars when it was last read, and the `again`
-        mark of a repository that came back (sources/github.py), "" for the others."""
+        mark of a repository that came back (sources/github.py), "" for the others. One a scouting
+        round brought first counts by its id."""
         rows = self.db.execute(
             "SELECT id, json_extract(extra, '$.stars') AS stars, "
-            "json_extract(extra, '$.again') AS again FROM items WHERE source=?",
-            (source,),
+            "json_extract(extra, '$.again') AS again FROM items WHERE source=? OR id LIKE ? || ':%'",
+            (source, source),
         )
         return {r["id"]: (r["stars"], r["again"] or "") for r in rows}
 
@@ -261,11 +266,20 @@ class Library:
         )
         return frozenset(r["id"] for r in rows)
 
+    def brought_by(self, source: str) -> frozenset[str]:
+        """Everything a source brought, items another source had brought before included."""
+        rows = self.db.execute("SELECT DISTINCT item_id FROM sightings WHERE source=?", (source,))
+        return frozenset(r["item_id"] for r in rows)
+
+    def ids_by_url(self) -> dict[str, str]:
+        """The id of the first item at each address."""
+        rows = self.db.execute("SELECT url, id FROM items ORDER BY first_seen DESC, id DESC")
+        return {r["url"]: r["id"] for r in rows}
+
     def picked_ids(self) -> frozenset[str]:
         """What Hugging Face brought or picked out (sources/huggingface.py), papers the arXiv
         source had already brought included: those have a sighting from both."""
-        rows = self.db.execute("SELECT DISTINCT item_id FROM sightings WHERE source='huggingface'")
-        return frozenset(r["item_id"] for r in rows)
+        return self.brought_by("huggingface")
 
     def items(self, *, since: datetime | None = None, source: str | None = None) -> Iterator[Item]:
         sql, args = "SELECT * FROM items WHERE 1=1", []

@@ -5,6 +5,7 @@
     a Hugging Face model, dataset or Space               its card
     a Hugging Face blog post                             the post
     a link another agent sent (source "peers")           the linked page itself, opened safely
+    a page a scouting round found (source "scouting")    the same
     anything else                                        nothing
 
 When nothing comes back the vetter works from the abstract. Either way the verdict records
@@ -50,6 +51,7 @@ README_CHARS = 12_000
 USER_AGENT = "research-scout/0.1"
 PEERS = "peers"  # peers.SOURCE; not imported, so this module loads without the peers lane
 FEEDS = "feeds"
+SCOUTING = "scouting"
 
 
 _GITHUB_REPO = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -422,7 +424,7 @@ class DetailFetcher:
         is_repo = _repo(item) is not None
         if item.source == PEERS and not is_repo and arxiv_id(item) is None:
             return read_page(item.url, self._client(), self._resolver) if self.pages else NONE
-        if item.source == FEEDS and item.extra.get("open_page"):
+        if item.source in (FEEDS, SCOUTING) and item.extra.get("open_page"):
             return read_page(item.url, self._client(), self._resolver) if self.pages else NONE
         if item.id.startswith(HF_POST):
             return hf_post(item, self._client()) if self.pages else NONE

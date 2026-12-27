@@ -115,6 +115,15 @@ class HuggingFace(BaseModel):
     per_run: int = Field(default=10, ge=1, le=100)
 
 
+class Scouting(BaseModel):
+    """The finds of the scouting rounds (sources/scouting.py), taken a few at a time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: Path = Field(description="The list; a bare name is a file beside the interest file")
+    per_run: int = Field(default=20, ge=1, le=100)
+
+
 class InterestModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -132,6 +141,9 @@ class InterestModel(BaseModel):
     github_rising_min_stars: int = Field(default=50, ge=1)
     github_popular: GithubPopular | None = None  # off unless the file asks
     huggingface: HuggingFace | None = None  # off unless the file asks
+    scouting: Scouting | None = None  # off unless the file asks
+    # Projects whose new versions are read, as "owner/name" (sources/releases.py).
+    github_releases: list[str] = Field(default_factory=list)
     hackernews_queries: list[str] = Field(default_factory=list)
     hackernews_show_hn: bool = Field(default=False, description="Also read every Show HN post")
     hackernews_min_points: int = Field(default=20, ge=0)
@@ -139,6 +151,14 @@ class InterestModel(BaseModel):
     federal_register: list[RegisterQuery] = Field(default_factory=list)
     problems: list[Problem]
     not_yet_sourced: list[Parked] = Field(default_factory=list)
+
+    @field_validator("github_releases")
+    @classmethod
+    def _repos(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+                raise ValueError(f"{name}: a GitHub repository is written owner/name")
+        return v
 
     @field_validator("problems")
     @classmethod
@@ -160,4 +180,7 @@ class InterestModel(BaseModel):
 
 def load_interests(path: Path) -> InterestModel:
     with path.open(encoding="utf-8") as fh:
-        return validated(InterestModel, yaml.safe_load(fh), path)
+        model = validated(InterestModel, yaml.safe_load(fh), path)
+    if model.scouting is not None:
+        model.scouting.file = path.parent / model.scouting.file
+    return model

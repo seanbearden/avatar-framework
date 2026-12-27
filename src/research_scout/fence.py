@@ -35,6 +35,7 @@ INVISIBLE = re.compile(
 _KEY = re.compile(
     r"\bclient secret\b"
     r"|https?://\S*?(?:/v/[\w-]{16}|/face/pair/|/contacts#|#k=|/authoriz(?:e|ation)\?|/mail/vf-"
+    r"|/sponsors/[0-9a-f]{32}|/(?:net|display)/setup/[0-9a-f]{32}"
     r"|[?&](?:state|sig|token)=)",
     re.I,
 )

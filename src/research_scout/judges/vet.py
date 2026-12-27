@@ -46,7 +46,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .. import fence, quotes
-from ..details import MISSING, fingerprint, kind_of, sketch
+from ..details import MISSING, SCOUTING, fingerprint, kind_of, sketch
 from ..interests import InterestModel
 from ..ledger import Ledger, billable
 from ..models import Item, Judgement
@@ -227,7 +227,12 @@ def _evidence_text(detail: str) -> str:
 
 
 def seen_text(item: Item, detail: str) -> str:
-    """Everything of the item the vetter was shown, which is what a quote is looked for in."""
+    """Everything of the item the vetter was shown, which is what a quote is looked for in.
+
+    A scouting find's title and text are another agent's words about a page, not the page's, so
+    for those only the page itself counts (sources/scouting.py)."""
+    if item.id.startswith(f"{SCOUTING}:"):
+        return _evidence_text(detail)
     return "\n".join(
         (fence.clean(item.title), fence.clean(item.abstract[:6000]), _evidence_text(detail))
     )

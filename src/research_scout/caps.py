@@ -219,3 +219,11 @@ SPEAKER_MAX_CHARS_PER_MONTH = 500_000
 EXPEDITION_MAX_USD = 100.00
 EXPEDITION_MAX_USD_PER_SESSION = 8.00
 EXPEDITION_MAX_DAYS = 9
+
+# The hobbies study (docs/hobbies.md), on the same key as the expedition and outside the caps above.
+# the owner's card, 2026-12-27: "Approve, $100 limit", with $1.50 a session and at most $10 on Google.
+# The hours are what $10 buys of its computer with its disk and address (about $0.20 an hour), with
+# room to spare for storage.
+HOBBIES_MAX_USD = 100.00
+HOBBIES_MAX_USD_PER_SESSION = 1.50
+HOBBIES_MAX_HOURS = 44.0

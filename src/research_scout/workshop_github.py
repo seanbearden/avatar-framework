@@ -13,7 +13,7 @@ appears), close or reopen anyone's issue or pull request, review, approve, label
 follow, or edit anything under `.github/`. It writes exactly four kinds of thing: commits on
 its own fork, pull requests, comments (`comment`), and issues (`open_issue`):
 attack reports in one project, and one that the owner said yes to in the repository it was for
-(expedition.py). Each is capped by the caller.
+(bug_reports.py). Each is capped by the caller.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ _MERGE = re.compile(
 
 def refused(method: str, url: str, login: str, *, issues_in: str = "") -> str | None:
     """Why the workshop may not make this call, or None. `issues_in`: the one repository, as
-    owner/name, where the owner said yes to an issue (expedition.py)."""
+    owner/name, where the owner said yes to an issue (bug_reports.py)."""
     from urllib.parse import urlparse
 
     u = urlparse(url)
@@ -238,6 +238,42 @@ class GitHub:
         """The newest issues this account opened there, open or closed."""
         params: dict[str, str | int] = {"creator": self.login, "state": "all", "per_page": 100}
         return list(self._json("GET", f"/repos/{full_name}/issues", params=params))
+
+    def _comments(self, full_name: str, number: int, since: str) -> list[dict[str, Any]]:
+        params: dict[str, str | int] = {"since": since, "per_page": 100}
+        path = f"/repos/{full_name}/issues/{number}/comments"
+        return list(self._json("GET", path, params=params))
+
+    def own_comments(self, full_name: str, number: int, since: str) -> list[dict[str, Any]]:
+        """What this account wrote under one issue since then."""
+        me = self.login.lower()
+        found = self._comments(full_name, number, since)
+        return [c for c in found if str((c.get("user") or {}).get("login", "")).lower() == me]
+
+    def maintainers_comments(self, full_name: str, number: int, since: str) -> list[dict[str, Any]]:
+        """What the project's own people wrote under one issue since then."""
+        ours = ("OWNER", "MEMBER", "COLLABORATOR")
+        found = self._comments(full_name, number, since)
+        return [c for c in found if c.get("author_association") in ours]
+
+    def issues_like(self, full_name: str, words: list[str]) -> list[dict[str, Any]]:
+        """Issues there, open or closed, that hold any of these words (at most five)."""
+        if not words:
+            return []
+        return self.search_issues(f"repo:{full_name} is:issue {' OR '.join(words[:5])}")
+
+    def changed_since(self, full_name: str, commit: str, branch: str) -> list[str] | None:
+        """The files that changed on a branch since a commit; None when it is not in the branch.
+        GitHub lists at most 300."""
+        r = self._req("GET", f"/repos/{full_name}/compare/{commit}...{branch}")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        data = r.json()
+        if data.get("behind_by"):
+            return None
+        files = data.get("files") or []
+        return [n for f in files for n in (f["filename"], f.get("previous_filename")) if n]
 
     def open_issue(self, full_name: str, title: str, body: str) -> str:
         data = self._json("POST", f"/repos/{full_name}/issues", json={"title": title, "body": body})

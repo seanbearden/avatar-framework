@@ -27,7 +27,7 @@ from langgraph.graph import END, START, StateGraph
 
 from . import allowance
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
-from .details import MISSING, kind_of
+from .details import MISSING, SCOUTING, kind_of
 from .failkind import failed_as
 from .held import work_held
 from .interests import InterestModel
@@ -113,6 +113,9 @@ def build_graph(
         for src in sources:
             if hasattr(src, "known"):  # it leaves out what the library already has
                 src.known = library.known_repos(src.name)
+            if hasattr(src, "brought"):  # it works down a list, each entry once
+                src.brought = library.brought_by(src.name)
+                setattr(src, "at_url", library.ids_by_url())  # noqa: B010 - not on every Source
         with ThreadPoolExecutor(max(1, len(sources))) as pool:
             answers = list((pool.map if fetch_together else map)(read, sources))
         for src, items in zip(sources, answers, strict=True):
@@ -265,6 +268,10 @@ POPULAR_TRIAGE_SHARE = 0.2
 PICKED_TRIAGE_SHARE = 0.15
 # And for the feeds the interest file marks `every_entry`.
 FEED_TRIAGE_SHARE = 0.1
+# And for what the scouting rounds found (sources/scouting.py), in both readings: a third of the
+# vetter's places, best triage score first, until the list is done. The total does not grow.
+SCOUTING_TRIAGE_SHARE = 0.15
+SCOUTING_VET_SHARE = 1 / 3
 
 
 def select_for_triage(
@@ -272,9 +279,9 @@ def select_for_triage(
 ) -> list[tuple[Item, bool]]:
     """Pick which unjudged items the paid judge sees this run: (item, picked_at_random).
 
-    Links from other agents, popular repositories, Hugging Face picks and the feeds marked
-    `every_entry` have places of their own, up to a limit each. Most of the other slots go to the best keyword scores (spend where the free signal
-    points). A fixed share goes to items drawn uniformly from the rest, because a judge that
+    Links from other agents, popular repositories, Hugging Face picks, scouting finds and the
+    feeds marked `every_entry` have places of their own, up to a limit each. Most of the other
+    slots go to the best keyword scores (spend where the free signal points). A fixed share goes to items drawn uniformly from the rest, because a judge that
     only ever sees the keyword judge's favourites can never show what the keyword judge misses.
     """
     version = f"{judge.version}+{interests.fingerprint()}"
@@ -310,13 +317,17 @@ def select_for_triage(
     picked = [i for i in pool if i.id in found_picked and i.id not in taken]
     picked = picked[: round(judge.max_items * PICKED_TRIAGE_SHARE)]
     taken |= {i.id for i in picked}
+    found_scouting = library.brought_by(SCOUTING)
+    scouted = [i for i in pool if i.id in found_scouting and i.id not in taken]
+    scouted = scouted[: round(judge.max_items * SCOUTING_TRIAGE_SHARE)]
+    taken |= {i.id for i in scouted}
     # And a feed about one thing he asked to follow: a post's title rarely has the keywords.
     marked = tuple(f"feed:{f.name}:" for f in interests.feeds if f.every_entry)
     followed = [i for i in pool if i.id.startswith(marked) and i.id not in taken]
     followed.sort(key=lambda i: (last(i), -i.published.timestamp(), i.id))
     followed = followed[: round(judge.max_items * FEED_TRIAGE_SHARE)]
     taken |= {i.id for i in followed}
-    first = peers + popular + picked + followed
+    first = peers + popular + picked + scouted + followed
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(first)
     prior = library.scores("keyword")
@@ -405,6 +416,10 @@ def _vetting_picks(
     if vet.slot_hours > 0:
         used = library.vetted_since(vet.name, vet.clock() - timedelta(hours=vet.slot_hours))
     max_items = max(0, vet.max_items - used.get("threshold", 0))
+    found_scouting = library.brought_by(SCOUTING)
+    scouted = [i for i in ranked if i.id in found_scouting and not last(i)]
+    ahead = {i.id for i in scouted[: round(max_items * SCOUTING_VET_SHARE)]}
+    ranked.sort(key=lambda i: i.id not in ahead)  # stable: the rest keep their order
     above = ranked[:max_items]
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
@@ -438,7 +453,8 @@ def select_for_vetting(
     """Pick what is escalated this run: (item, triage score, reason).
 
     Reason "threshold": the best triage scores at or above the bar, best first, up to
-    `vet.max_items`. The bar is kept low on purpose (config/models.yaml): it is a floor under
+    `vet.max_items`, a third of them kept for scouting finds while any wait. The bar is kept
+    low on purpose (config/models.yaml): it is a floor under
     which triage saw nothing but shared words, and the slots are what choose, by rank. Reason
     "peer": links other agents sent, whatever their triage score, best first, up to
     `vet.peer_items`; the avatar tells those agents which of their links held up, and the owner sees

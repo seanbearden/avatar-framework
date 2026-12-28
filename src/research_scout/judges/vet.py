@@ -219,6 +219,13 @@ class VetOutput(BaseModel):
 
 
 _TAGS = re.compile(r"</?\s*(?:evidence|item|title|meta|text|source_record)\b[^>]*>", re.I)
+# Where the model wrote on inside a text with the next field of its answer. Live on 2026-12-28 a
+# summary ended "an official notice.','lab':null}</br>This should be ignored.</br>".
+_RAN_ON = re.compile(rf"""['"]\s*,\s*['"](?:{"|".join(VetOutput.model_fields)})['"]\s*:.*""", re.S)
+
+
+def _said(text: str | None, limit: int) -> str:
+    return _RAN_ON.sub("", text or "").strip()[:limit]
 
 
 def _evidence_text(detail: str) -> str:
@@ -396,7 +403,7 @@ class VetJudge:
             raise JudgeError(f"unparseable output: {result.get('parsing_error')}")
 
         known = {p.id for p in interests.problems}
-        claims = [c[:300] for c in parsed.claims[:3]]
+        claims = [_said(c, 300) for c in parsed.claims[:3]]
         # One quote per claim, "" where the vetter gave none; each is looked for in the text
         # the vetter was shown, and only that decides `quotes_found`.
         said = [q[: quotes.MAX_CHARS] for q in parsed.quotes[: len(claims)]]
@@ -410,15 +417,13 @@ class VetJudge:
             "claims": claims,
             "quotes": said,
             "quotes_found": found,
-            "red_flags": [f[:300] for f in parsed.red_flags[:6]],
-            "falsifier": parsed.falsifier[:400] if parsed.falsifier else None,
-            "testable": parsed.testable[:400] if parsed.testable else None,
+            "red_flags": [_said(f, 300) for f in parsed.red_flags[:6]],
+            "falsifier": _said(parsed.falsifier, 400) or None,
+            "testable": _said(parsed.testable, 400) or None,
             "lab": parsed.lab.model_dump() if parsed.lab and parsed.testable else None,
             "verdict": verdict,
-            "waiting_for": (
-                parsed.waiting_for[:400] if parsed.waiting_for and verdict == "hold" else None
-            ),
-            "summary": parsed.summary[:600],
+            "waiting_for": (_said(parsed.waiting_for, 400) or None) if verdict == "hold" else None,
+            "summary": _said(parsed.summary, 600),
             "as_of": as_of(item, today),
             # What the vetter actually had in front of it, so a verdict is never read as
             # better informed than it was.

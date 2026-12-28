@@ -81,6 +81,24 @@ class ObjectStore(Protocol):
 
 DOWNLOAD_TRIES = 4
 
+# The mark that a conditional write leaves in its object's metadata. The clients of Google and
+# Amazon send an upload again when no answer comes. If the first try had arrived all the same,
+# the second finds its object in the way and is refused as if somebody else had written it. The
+# mark tells the two apart; the content cannot, since two services may claim with the same bytes.
+WRITE_MARK = "write"
+
+
+def own_write(bucket: Any, name: str, mark: str) -> int | None:
+    """After a refused write to a Google bucket: the object's generation if that very write made
+    it, or None if somebody else did or this account may not look."""
+    try:
+        blob = bucket.get_blob(name)
+        if blob is not None and (blob.metadata or {}).get(WRITE_MARK) == mark:
+            return int(blob.generation)
+    except Exception as exc:  # noqa: BLE001 - then the refusal stands
+        print(f"a refused write not looked up: {type(exc).__name__}", file=sys.stderr)
+    return None
+
 
 class GcsStore:
     def __init__(self, bucket: str) -> None:
@@ -108,10 +126,14 @@ class GcsStore:
     def upload(self, name: str, src: Path, *, if_generation_match: int | None) -> int:
         from google.api_core.exceptions import PreconditionFailed
 
-        blob = self._bucket.blob(name)
+        blob, mark = self._bucket.blob(name), uuid.uuid4().hex
+        if if_generation_match is not None:
+            blob.metadata = {WRITE_MARK: mark}
         try:
             blob.upload_from_filename(str(src), if_generation_match=if_generation_match)
         except PreconditionFailed as exc:
+            if (generation := own_write(self._bucket, name, mark)) is not None:
+                return generation
             raise LibraryConflict(f"{name} changed in the bucket during this run") from exc
         return int(blob.generation)
 
@@ -229,6 +251,9 @@ class LibraryTurn:
         while True:
             now = self._clock()
             generation, said = self._read()
+            if said.get("token") == self._token:  # written, although the answer said otherwise
+                self._generation = generation
+                return
             if not self._taken(said, now):
                 mine = {
                     "who": self.who,

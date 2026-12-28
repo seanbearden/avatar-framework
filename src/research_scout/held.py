@@ -49,7 +49,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .clock import utc_iso
-from .details import UNREAD, basis, fingerprint, kind_of, overlap, sketch
+from .details import UNREAD, basis, fingerprint, kind_of, overlap, sketch, still_there
 from .failkind import failed_as
 from .interests import InterestModel
 from .judges.triage import JudgeError
@@ -63,6 +63,9 @@ SETTLED_BY_RATING = {"not_useful": "not useful", "knew_it": "knew it", "wrong": 
 MAX_REASON_CHARS = 400
 OUT_OF_TIME = "out of time; the rest wait for the next run"
 SLIGHT = 0.025  # a change estimated smaller than this is called slight
+# A text in which nearly all of the earlier one stands, and at least this much is new, has
+# grown. Below that a few words were changed.
+ALL_THERE, GROWN = 0.95, 0.1
 # The scout runs once a day at the same time, and an item is held some minutes into its run.
 # Counted to the minute, "3 days later" would then fall just after the run three days on and
 # be acted on a day late. With this much slack "3 days" is the third daily run, and "14" the
@@ -306,9 +309,11 @@ def due(lib: Library, cfg: HeldConfig, now: datetime) -> list[Held]:
 def _how_much(size: float | None) -> str:
     if size is None:
         return ""
-    if size < SLIGHT:
-        return " slightly"
-    return f" by about {min(95, max(5, round(size * 20) * 5))}%"
+    return " slightly" if size < SLIGHT else f" by {_share(size)}"
+
+
+def _share(size: float) -> str:
+    return f"about {min(95, max(5, round(size * 20) * 5))}%"
 
 
 def what_changed(row: Held, detail: str) -> tuple[Change | None, bool]:
@@ -330,6 +335,11 @@ def what_changed(row: Held, detail: str) -> tuple[Change | None, bool]:
         return None, False
     shared = overlap(row.sketch, sketch(detail))
     size = None if shared is None else 1.0 - shared
+    if size is not None and size >= GROWN and still_there(row.sketch, detail) >= ALL_THERE:
+        # All that the vetter read still stands, so the text may be the same and only more of
+        # it read than last time (papers.select).
+        more = f"there is more of {basis(kind)} to read, {_share(size)} of it new"
+        return Change(more, size), False
     return Change(f"{basis(kind)} changed{_how_much(size)}", size), False
 
 

@@ -172,6 +172,21 @@ class Nominee:
     arena_rating: float | None
 
 
+def rated(board: dict[str, float], *names: str) -> float | None:
+    """A model's rating under the first of its normalised names that Arena lists, else the best
+    of those that say a little more or less: 'gemini 4 neon preview' is 'gemini 4 neon', and
+    'nemotron 3 ultra' is 'nemotron 3 ultra 550b a55b'."""
+    for name in names:
+        if name in board:
+            return board[name]
+    close = [
+        v
+        for b, v in board.items()
+        if any(n.startswith(b + " ") or b.startswith(n + " ") for n in names)
+    ]
+    return max(close) if close else None
+
+
 def nominate(board: dict[str, float], free: dict[str, str], k: int) -> list[Nominee]:
     """The k free models Arena rates highest. Free models Arena does not list come last, in
     name order, so a round still has contestants when the leaderboard cannot be read."""
@@ -180,13 +195,9 @@ def nominate(board: dict[str, float], free: dict[str, str], k: int) -> list[Nomi
         if model_id.startswith("~"):  # an alias ("~lab/model-latest") of a model also listed
             continue
         key = normalize(name)
-        rating = board.get(key)
-        if rating is None:  # 'gemini 4 neon preview' still matches 'gemini 4 neon'
-            close = [
-                v for b, v in board.items() if key.startswith(b + " ") or b.startswith(key + " ")
-            ]
-            rating = max(close) if close else None
-        ranked.append(Nominee(PREFIX + model_id, name, rating))
+        # Arena puts some makers into the name: "NVIDIA-Nemotron-3-Ultra-550B-A55B" (Dec 2026).
+        whole = f"{normalize(model_id.split('/', 1)[0])} {key}"
+        ranked.append(Nominee(PREFIX + model_id, name, rated(board, key, whole)))
     ranked.sort(key=lambda n: (n.arena_rating is None, -(n.arena_rating or 0.0), n.model))
     return ranked[:k]
 

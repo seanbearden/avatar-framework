@@ -16,7 +16,7 @@ You need Python 3.11 or newer.
 pip install "avatar-framework[agents]"   # without [agents]: the scout alone
 ```
 
-To run the examples, the benchmark or the tests, clone this repository and install it from its folder:
+To run the examples, the benchmark or the tests, [clone the GitHub repository](./) and install it from its folder:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate

@@ -35,18 +35,23 @@ def next_version(day: date, taken: set[str]) -> str:
 
 
 def stamp(tree: Path, repo: str, branch: str, version: str) -> None:
-    """Write the version, and turn the README's links to files into links to the repository."""
+    """Write the version, and make the README's relative links work outside GitHub."""
     project = tree / "pyproject.toml"
     text, n = _VERSION.subn(f'version = "{version}"', project.read_text(encoding="utf-8"))
     if n != 1:
         raise ValueError("pyproject.toml has no single version line")
-    urls = f'[project.urls]\nSource = "https://github.com/{repo}"\n\n[build-system]'
+    source = f"https://github.com/{repo}"
+    urls = f'[project.urls]\nSource = "{source}"\n\n[build-system]'
     project.write_text(text.replace("[build-system]", urls, 1), encoding="utf-8")
+
+    def absolute(match: re.Match[str]) -> str:
+        target = match[1]
+        url = source if target in {".", "./"} else f"{source}/blob/{branch}/{target}"
+        return f"]({url})"
+
     readme = tree / "README.md"
     readme.write_text(
-        _RELATIVE.sub(
-            rf"](https://github.com/{repo}/blob/{branch}/\1)", readme.read_text(encoding="utf-8")
-        ),
+        _RELATIVE.sub(absolute, readme.read_text(encoding="utf-8")),
         encoding="utf-8",
     )
 

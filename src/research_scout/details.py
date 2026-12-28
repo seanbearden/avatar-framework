@@ -107,17 +107,25 @@ def sketch(detail: str) -> list[int]:
     """The SKETCH_SIZE smallest hashes of the evidence's three-word phrases: a bottom-k
     MinHash sketch. Two of them say about how much two texts share (`overlap`) without either
     text being kept. [] where `fingerprint` is ""."""
-    if kind_of(detail) in UNREAD:
-        return []
-    words = _words(detail)
+    return sorted(_phrases(detail))[:SKETCH_SIZE]
+
+
+def _phrases(detail: str) -> set[int]:
+    words = [] if kind_of(detail) in UNREAD else _words(detail)
     if not words:
-        return []
+        return set()
     phrases = {" ".join(words[n : n + 3]) for n in range(max(1, len(words) - 2))}
-    hashes = {
+    return {
         int.from_bytes(hashlib.blake2b(p.encode("utf-8"), digest_size=6).digest(), "big")
         for p in phrases
     }
-    return sorted(hashes)[:SKETCH_SIZE]
+
+
+def still_there(marks: Sequence[int], detail: str) -> float:
+    """The share of an earlier text's three-word phrases that stand in this one, estimated from
+    the earlier text's sketch, which is a uniform sample of them."""
+    now = _phrases(detail)
+    return sum(1 for h in marks if h in now) / len(marks) if marks else 0.0
 
 
 def overlap(a: Sequence[int], b: Sequence[int]) -> float | None:

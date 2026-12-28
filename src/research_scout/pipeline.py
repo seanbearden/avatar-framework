@@ -308,28 +308,31 @@ def select_for_triage(
         peers, _sender(library, peers), judge.max_items // 2, PEERS_MAX_TRIAGE_PER_PEER_PER_RUN
     )
     taken = {i.id for i in peers}
+    # The other reserved places are shares of what the links left, or they could come to more
+    # than there is, and the best keyword scores would get nothing on a night with many links.
+    room = judge.max_items - len(peers)
     # Popular repositories (sources/github.py) have places of their own: their one-line
     # descriptions lose to a paper's abstract on keywords, and many are not in English, so on
     # keyword rank alone they would be fetched and never read.
     found_popular = library.popular_ids()
     popular = [i for i in pool if i.id in found_popular and i.id not in taken]
-    popular = popular[: round(judge.max_items * POPULAR_TRIAGE_SHARE)]
+    popular = popular[: round(room * POPULAR_TRIAGE_SHARE)]
     taken |= {i.id for i in popular}
     # So does what Hugging Face picked out: a paper people there voted for is one of hundreds
     # on keywords, and most of those are never read.
     found_picked = library.picked_ids()
     picked = [i for i in pool if i.id in found_picked and i.id not in taken]
-    picked = picked[: round(judge.max_items * PICKED_TRIAGE_SHARE)]
+    picked = picked[: round(room * PICKED_TRIAGE_SHARE)]
     taken |= {i.id for i in picked}
     found_scouting = library.brought_by(SCOUTING)
     scouted = [i for i in pool if i.id in found_scouting and i.id not in taken]
-    scouted = scouted[: round(judge.max_items * SCOUTING_TRIAGE_SHARE)]
+    scouted = scouted[: round(room * SCOUTING_TRIAGE_SHARE)]
     taken |= {i.id for i in scouted}
     # And a feed about one thing he asked to follow: a post's title rarely has the keywords.
     marked = tuple(f"feed:{f.name}:" for f in interests.feeds if f.every_entry)
     followed = [i for i in pool if i.id.startswith(marked) and i.id not in taken]
     followed.sort(key=lambda i: (last(i), -i.published.timestamp(), i.id))
-    followed = followed[: round(judge.max_items * FEED_TRIAGE_SHARE)]
+    followed = followed[: round(room * FEED_TRIAGE_SHARE)]
     taken |= {i.id for i in followed}
     first = peers + popular + picked + scouted + followed
     pool = [i for i in pool if i.id not in taken]

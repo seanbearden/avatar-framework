@@ -40,7 +40,15 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from .arena import ArenaConfig, OpenRouterChat, _Raw, fetch_leaderboard, known_answers, normalize
+from .arena import (
+    ArenaConfig,
+    OpenRouterChat,
+    _Raw,
+    fetch_leaderboard,
+    known_answers,
+    normalize,
+    rated,
+)
 from .caps import effective_caps
 from .interests import InterestModel
 from .judges.triage import JudgeError, TriageJudge
@@ -209,16 +217,9 @@ def nominate_paid(
     """The gateway models Arena rates highest among those cheap enough to be worth testing as
     a triage model. Models Arena does not list come last."""
 
-    def rating(model: str) -> float | None:
-        key = normalize(model[len(PREFIX) :].replace("-", " "))
-        if key in board:
-            return board[key]
-        close = [v for b, v in board.items() if key.startswith(b + " ") or b.startswith(key + " ")]
-        return max(close) if close else None
-
     affordable = [m for m, (_, pout) in prices.items() if pout <= cfg.paid_max_output_usd_per_mtok]
-    rated = {m: rating(m) for m in affordable}
-    affordable.sort(key=lambda m: (rated[m] is None, -(rated[m] or 0.0), m))
+    rating = {m: rated(board, normalize(m[len(PREFIX) :])) for m in affordable}
+    affordable.sort(key=lambda m: (rating[m] is None, -(rating[m] or 0.0), m))
     return affordable[: cfg.paid_challengers]
 
 

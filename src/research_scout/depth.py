@@ -378,19 +378,22 @@ def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) 
         predict = record.get("predict")
         if not isinstance(predict, dict) or "truth" not in predict:
             return Tap("Nothing to predict here")
-        if predict.get("p") is not None:
-            return Tap("Already answered: your first answer stands")
-        p = PROBS[code]
         n, total = _tally(blobs)
-        n, total = n + 1, total + brier(p, bool(predict["truth"]))
-        record["predict"] = {**predict, "p": p}
-        write_card(blobs, tid, record)
-        blobs.put(TALLY, json.dumps({"n": n, "sum": round(total, 6)}).encode())
-        note()
+        if predict.get("p") is not None:
+            # The buttons are still there, so the message was never rewritten: show it now, or
+            # the card behind the question would stay hidden for good.
+            p, toast = float(predict["p"]), "Already answered: your first answer stands"
+            if not n:
+                n, total = 1, brier(p, bool(predict["truth"]))
+        else:
+            p, toast = PROBS[code], f"You said {PROBS[code]:.0%}"
+            note()  # first: this is what the library counts
+            n, total = n + 1, total + brier(p, bool(predict["truth"]))
+            record["predict"] = {**predict, "p": p}
+            write_card(blobs, tid, record)
+            blobs.put(TALLY, json.dumps({"n": n, "sum": round(total, 6)}).encode())
         keyboard = card_keyboard(tid, "hook", record) if predict.get("rateable") else None
-        return Tap(
-            f"You said {p:.0%}", "replace", reveal_text(record["predict"], p, n, total), keyboard
-        )
+        return Tap(toast, "replace", reveal_text(record["predict"], p, n, total), keyboard)
     recall = record.get("recall")
     if not isinstance(recall, dict) or not recall.get("answer"):
         return Tap("Nothing to recall here")

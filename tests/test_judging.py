@@ -10,6 +10,7 @@ import random
 import subprocess
 import sys
 import textwrap
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ import pytest
 from research_scout import pipeline
 from research_scout.allowance import NO_LANE, AllowanceConfig, Lane, lanes_of, line_up, records
 from research_scout.caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
-from research_scout.interests import InterestModel, Problem
+from research_scout.interests import Feed, InterestModel, Problem
 from research_scout.judges.keyword import KeywordJudge
 from research_scout.library import Library
 from research_scout.models import Item, Judgement
@@ -33,6 +34,7 @@ from research_scout.pipeline import (
     select_for_triage,
 )
 from research_scout.quotas import fair_share
+from research_scout.read_more import PURPOSE as READ_MORE
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 
@@ -374,3 +376,170 @@ def test_a_run_killed_in_a_batch_loses_that_batch_and_judges_nothing_twice(
     model = InterestModel(problems=[Problem(id="mem", statement="m", keywords=["agent memory"])])
     assert run_judges(lib2, [KeywordJudge()], model, lib2.start_run("rescore", {})) == 50
     assert tuple(lib2.db.execute(rows).fetchone()) == (250, 250)
+
+
+# --- what a run takes next ------------------------------------------------------------------
+
+
+def test_what_was_used_today_comes_off_the_places_for_links_and_surprises(lib: Library) -> None:
+    t, v = seeded(lib, 1)
+    v.slot_hours, v.clock = 20, lambda: datetime.now(UTC)
+
+    def places() -> Counter[str]:
+        return Counter(why for _, _, why in _vetting_picks(lib, v, t, interests(), "r")[0])
+
+    assert places() == {"threshold": 8, "peer": 6, "exploration": 2}
+    run = lib.start_run("scout", {})
+    used = {"threshold": 3, "peer": 5, "exploration": 1}
+    for why, n in used.items():
+        for k in range(n):
+            lib.add_sighting(item(f"x:{why}{k}"), run)  # no triage score: not in line itself
+            lib.add_escalation(
+                run_id=run, item_id=f"x:{why}{k}", from_judge="triage", from_version="x",
+                from_score=0.5, to_judge="vet", to_version="x", reason=why, outcome="judged",
+            )  # fmt: skip
+    assert places() == {"threshold": 5, "peer": 1, "exploration": 1}
+
+
+def test_a_page_that_failed_when_read_further_goes_behind_the_others(lib: Library) -> None:
+    fill(lib, 4)
+    run = lib.start_run("rescore", {})
+    for _ in range(FAILURES_BEFORE_LAST):
+        lib.record_cost(
+            run_id=run, model="m", input_tokens=1, output_tokens=1, usd=0.001,
+            purpose=READ_MORE, item_id="arxiv:0",
+        )  # fmt: skip
+    judge: Any = SimpleNamespace(name="triage", version="1", max_items=3, explore_share=0.0)
+    picked = select_for_triage(lib, judge, interests(), run)
+    assert sorted(i.id for i, _ in picked) == ["arxiv:1", "arxiv:2", "arxiv:3"]
+
+
+def test_the_newest_posts_of_a_followed_feed_go_first(lib: Library) -> None:
+    run = lib.start_run("scout", {})
+    # The ids run against the dates, so neither their order nor the one of arrival gives it.
+    for k in range(6):
+        when = NOW - timedelta(days=(k * 5) % 6)
+        lib.add_sighting(item(f"feed:log:{k}", source="feeds", published=when), run)
+    for k in range(40):
+        lib.add_sighting(item(f"arxiv:{k}", title="Agent memory"), run)
+    model = interests().model_copy(
+        update={"feeds": [Feed(name="log", url="https://log.example/rss", every_entry=True)]}
+    )
+    run_judges(lib, [KeywordJudge()], model, run)
+    judge: Any = SimpleNamespace(name="triage", version="1", max_items=20, explore_share=0.0)
+    picked = [i.id for i, _ in select_for_triage(lib, judge, model, run)]
+    assert [i for i in picked if i.startswith("feed:")] == ["feed:log:0", "feed:log:5"]
+
+
+def test_what_hugging_face_picked_is_not_chosen_twice(lib: Library) -> None:
+    run = lib.start_run("scout", {})
+    for k in range(40):
+        lib.add_sighting(item(f"arxiv:{k}", title="Agent memory"), run)
+    # Both a popular repository and one of the picks.
+    both = item("github:a/b", extra={"found_by": "popular"})
+    lib.add_sighting(both, run)
+    lib.add_sighting(both.model_copy(update={"source": "huggingface"}), run)
+    lib.add_sighting(item("huggingface:c"), run)
+    run_judges(lib, [KeywordJudge()], interests(), run)
+    judge: Any = SimpleNamespace(name="triage", version="1", max_items=20, explore_share=0.0)
+    picked = [i.id for i, _ in select_for_triage(lib, judge, interests(), run)]
+    assert len(picked) == len(set(picked)) == 20
+    assert {"github:a/b", "huggingface:c"} <= set(picked)
+
+
+# --- what the library keeps ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "again"),
+    [
+        # A scouting round found a page that a feed had brought; a feed points at a paper.
+        ({"i": "feed:log:1", "source": "feeds"}, {"source": "scouting"}),
+        ({"i": "arxiv:1", "source": "arxiv"}, {"source": "feeds"}),
+    ],
+)
+def test_a_pointer_to_something_known_does_not_change_it(
+    lib: Library, first: dict[str, Any], again: dict[str, Any]
+) -> None:
+    run = lib.start_run("scout", {})
+    known = item(**first)
+    assert lib.add_sighting(known, run) == (True, False)
+    pointer = known.model_copy(update=again | {"abstract": "Other words for it"})
+    assert lib.add_sighting(pointer, run) == (False, False)
+    assert lib.get_item(known.id) == known
+    # Its own source may change it.
+    own = known.model_copy(update={"abstract": "A second version"})
+    assert lib.add_sighting(own, run) == (False, True)
+
+
+def test_items_and_top_give_only_what_was_asked_for(lib: Library) -> None:
+    run = lib.start_run("scout", {})
+    old, new = NOW - timedelta(days=9), NOW
+    for i, when in [("arxiv:old", old), ("arxiv:new", new), ("github:new", new)]:
+        lib.add_sighting(item(i, published=when), run)
+        lib.add_judgement(Judgement(judge="k", judge_version="1", item_id=i, score=0.5), run)
+    assert {i.id for i in lib.items(source="arxiv")} == {"arxiv:old", "arxiv:new"}
+    week = NOW - timedelta(days=7)
+    assert [i.id for i in lib.items(since=week, source="github")] == ["github:new"]
+    assert {i.id for i, _ in lib.top("k", since=week)} == {"arxiv:new", "github:new"}
+
+
+def test_a_repository_that_came_back_keeps_its_mark(lib: Library) -> None:
+    run = lib.start_run("scout", {})
+    lib.add_sighting(item("github:a/b", extra={"stars": 40, "again": "2026-12"}), run)
+    lib.add_sighting(item("github:a/c", extra={"stars": 7}), run)
+    assert lib.known_repos() == {"github:a/b": (40, "2026-12"), "github:a/c": (7, "")}
+
+
+def test_what_escalating_was_worth_and_words_it_does_not_know(lib: Library) -> None:
+    fill(lib, 3)
+    run = lib.start_run("scout", {})
+
+    def escalate(i: str, outcome: str, reason: str = "threshold", **kw: Any) -> None:
+        lib.add_escalation(
+            run_id=run, item_id=i, from_judge="t", from_version="1", from_score=0.4,
+            to_judge="v", to_version="1", reason=reason, outcome=outcome, **kw,
+        )  # fmt: skip
+
+    escalate("arxiv:0", "judged", to_score=0.9, verdict="surface", usd=0.02)
+    escalate("arxiv:1", "judged", to_score=0.1, verdict="drop", usd=0.01)
+    escalate("arxiv:2", "error", reason="peer")
+    assert lib.escalation_summary() == {
+        "threshold": {
+            "n": 2, "judged": 2, "surfaced": 1, "dropped": 1, "usd": 0.03, "mean_shift": 0.1,
+        },
+        "peer": {
+            "n": 1, "judged": 0, "surfaced": 0, "dropped": 0, "usd": 0.0, "mean_shift": None,
+        },
+    }  # fmt: skip
+    with pytest.raises(ValueError, match="outcome must be"):
+        escalate("arxiv:0", "fine")
+    with pytest.raises(ValueError, match="event must be"):
+        lib.add_delivery_event("arxiv:0", "email", "arrived")
+
+
+def test_a_cost_is_booked_under_a_number_of_its_own(lib: Library) -> None:
+    run = lib.start_run("scout", {})
+    booked = [
+        lib.record_cost(
+            run_id=run, model="m", input_tokens=1, output_tokens=1, usd=usd, purpose="p",
+            item_id=None,
+        )
+        for usd in (0.1, 0.2)
+    ]  # fmt: skip
+    rows = lib.db.execute("SELECT id, usd FROM costs ORDER BY id").fetchall()
+    assert [tuple(r) for r in rows] == list(zip(booked, (0.1, 0.2), strict=True))
+
+
+def test_only_a_paid_call_without_an_answer_counts_as_failed(lib: Library) -> None:
+    fill(lib, 2)
+    run = lib.start_run("scout", {})
+    for i in ("arxiv:0", "arxiv:1"):
+        lib.record_cost(
+            run_id=run, model="m", input_tokens=1, output_tokens=1, usd=0.1, purpose="triage",
+            item_id=i,
+        )  # fmt: skip
+    lib.add_judgement(
+        Judgement(judge="triage", judge_version="1", item_id="arxiv:0", score=0.5), run
+    )
+    assert lib.failed_calls("triage") == {"arxiv:1": 1}

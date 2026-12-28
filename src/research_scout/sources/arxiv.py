@@ -84,7 +84,11 @@ def parse_feed(xml_text: str, skipped: list[int] | None = None) -> list[Item]:
                     source="arxiv",
                     title=_text(entry.find("a:title", NS)),
                     abstract=_text(entry.find("a:summary", NS)),
-                    authors=[_text(a.find("a:name", NS)) for a in entry.findall("a:author", NS)],
+                    authors=[
+                        name
+                        for a in entry.findall("a:author", NS)  # "The X Collaboration", ":", "Y"
+                        if re.search(r"\w", name := _text(a.find("a:name", NS)))
+                    ],
                     categories=[c.get("term", "") for c in entry.findall("a:category", NS)],
                     url=f"https://arxiv.org/abs/{base_id}",
                     published=datetime.fromisoformat(

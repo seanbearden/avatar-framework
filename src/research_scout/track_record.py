@@ -24,16 +24,21 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
 from .details import USER_AGENT, _repo, github_auth
+from .failkind import ask_again_in
 from .models import Item
 from .papers import arxiv_id
 
 OPENALEX = "https://api.openalex.org"
+TRIES = 3
+MAX_WAIT_S = 10.0
+sleep = time.sleep  # tests put their own here
 GITHUB_USER = "https://api.github.com/users/{login}"
 MAX_AUTHORS = 6
 MAX_CHARS = 1500
@@ -44,16 +49,42 @@ def _clean(text: object, limit: int = 80) -> str:
     return re.sub(r"[<>\s]+", " ", str(text or "")).strip()[:limit]
 
 
+class NoBudget(RuntimeError):
+    """OpenAlex gives no more answers today."""
+
+
+def ask_openalex(
+    http: httpx.Client,
+    url: str,
+    params: dict[str, str] | None = None,
+) -> httpx.Response:
+    """One request to OpenAlex. "Too many in a second" is waited out. "The day's budget is spent"
+    is not, since it comes back at midnight UTC, and is said in those words: without a key the
+    budget belongs to the address, which on Cloud Run is shared with strangers."""
+    key = os.environ.get("OPENALEX_API_KEY", "")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    for left in reversed(range(TRIES)):
+        resp = http.get(url, params=params, headers=headers)
+        if resp.status_code != 429:
+            return resp
+        wait = ask_again_in(httpx.HTTPStatusError("", request=resp.request, response=resp), 0, 1e6)
+        if wait > MAX_WAIT_S or "daily_budget" in resp.text:
+            whose = "this key" if key else "this shared address (no OPENALEX_API_KEY is set)"
+            raise NoBudget(f"OpenAlex: 429, the free budget of {whose} is spent until 0:00 UTC")
+        if not wait or not left:
+            break
+        sleep(wait)
+    return resp
+
+
 def _get(
     http: httpx.Client, url: str, params: dict[str, str] | None = None
 ) -> dict[str, Any] | None:
-    headers = {}
-    key = os.environ.get("OPENALEX_API_KEY", "")
-    if key and url.startswith(OPENALEX):
-        headers["Authorization"] = f"Bearer {key}"
-    if url.startswith("https://api.github.com/"):
-        headers |= github_auth()
-    resp = http.get(url, params=params, headers=headers)
+    if url.startswith(OPENALEX):
+        resp = ask_openalex(http, url, params)
+    else:
+        headers = github_auth() if url.startswith("https://api.github.com/") else {}
+        resp = http.get(url, params=params, headers=headers)
     if resp.status_code == 404:
         return None
     resp.raise_for_status()

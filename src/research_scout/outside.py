@@ -125,9 +125,25 @@ def watch(
 
     def go_home(why: str) -> None:
         body.set_schedule(False)
+        state.pop("starting", None)
         if current == "aws":
             lease("primary", why)
             out.actions.append(f"AWS body off, lease back to Google: {why}")
+
+    def start_body() -> None:
+        """When Amazon refuses here, the round ends in an error, and the next one comes back to
+        it by `starting`. The lease alone would leave the body off, with nobody told."""
+        body.set_schedule(True)
+        started = body.run_now()
+        del state["starting"]
+        out.actions.append("AWS schedule on" + (", started" if started else ""))
+        push(
+            "moved",
+            "Avatar: moved to AWS",
+            "Nothing from Google Cloud for 60 hours, so the avatar now runs on AWS from "
+            "its last encrypted copy. It comes back by itself when Google answers.",
+        )
+        out.state, out.exit_code = "moved_to_aws", 1  # a failed run gets GitHub to email too
 
     # the owner's own buttons in the workflow.
     if action == "stop":
@@ -158,19 +174,19 @@ def watch(
     except Exception as exc:  # noqa: BLE001 - unreadable is a fact to weigh, not a crash
         readable = False
         out.detail["google"] = f"unreadable: {type(exc).__name__}: {exc}"[:200]
-    copy_age = newest_copy_age(s3, now)
-    out.detail |= {
-        "heartbeat_hours": None if hb_age is None else round(hb_age.total_seconds() / 3600, 1),
-        "copy_hours": None if copy_age is None else round(copy_age.total_seconds() / 3600, 1),
-    }
 
-    # 1. Stopped beats everything.
+    # 1. Stopped beats everything, a copy that cannot be read too.
     if s3.read("control/STOP") is not None or (state.get("gcp_stop") or {}).get("stop"):
         go_home("stopped")
         out.state = "stopped"
         save()
         return out
 
+    copy_age = newest_copy_age(s3, now)
+    out.detail |= {
+        "heartbeat_hours": None if hb_age is None else round(hb_age.total_seconds() / 3600, 1),
+        "copy_hours": None if copy_age is None else round(copy_age.total_seconds() / 3600, 1),
+    }
     ages = [a for a in (hb_age, copy_age) if a is not None]
     alive = any(a <= ALIVE for a in ages)
     dead = bool(ages) and all(a > DEAD for a in ages)
@@ -196,6 +212,8 @@ def watch(
                 "Google answers again, so the AWS "
                 "body is off. What it found while away is merged on the next run.",
             )
+        elif state.get("starting"):
+            start_body()
         else:
             aws_hb = s3.read("live/heartbeat.json")
             aws_age = now - _iso(json.loads(aws_hb)["ts"]) if aws_hb else None
@@ -224,18 +242,11 @@ def watch(
         elif copy_age is None:
             out.state, out.exit_code = "dead_no_copy", 1
         else:
+            state["moved_at"], state["starting"] = now.isoformat(), True
+            save()  # before the lease: from there on, the next round has to finish the move
             lease("aws", "Google silent for 60 hours")
-            state["moved_at"] = now.isoformat()
-            body.set_schedule(True)
-            started = body.run_now()
-            out.actions.append("lease to AWS, schedule on" + (", started" if started else ""))
-            push(
-                "moved",
-                "Avatar: moved to AWS",
-                "Nothing from Google Cloud for 60 hours, so the avatar now runs on AWS from "
-                "its last encrypted copy. It comes back by itself when Google answers.",
-            )
-            out.state, out.exit_code = "moved_to_aws", 1  # a failed run gets GitHub to email too
+            out.actions.append("lease to AWS")
+            start_body()
 
     # The restore test, only while the avatar is at home: away, the AWS body restores for real.
     if current != "aws" and out.state == "ok":
@@ -245,15 +256,17 @@ def watch(
             out.detail["drill"] = f"not checked: {type(exc).__name__}"
 
     # What the AWS body found, into Google's lifeboat once Google can take it.
-    if readable and google is not None:
-        copied = set(state.get("copied", []))
-        for key in s3.list("live/export/"):
-            if key.endswith(".jsonl") and key not in copied:
-                google.put_lifeboat(key.rsplit("/", 1)[-1], s3.read(key) or b"")
-                copied.add(key)
-                out.actions.append(f"copied {key} to Google")
-        state["copied"] = sorted(copied)
-    save()
+    try:
+        if readable and google is not None:
+            copied = set(state.get("copied", []))
+            for key in s3.list("live/export/"):
+                if key.endswith(".jsonl") and key not in copied:
+                    google.put_lifeboat(key.rsplit("/", 1)[-1], s3.read(key) or b"")
+                    copied.add(key)
+                    state["copied"] = sorted(copied)
+                    out.actions.append(f"copied {key} to Google")
+    finally:  # what was told and started this round is not told or started again
+        save()
     return out
 
 

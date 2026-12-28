@@ -156,9 +156,9 @@ def select(sections: list[Section], budget: int = PAPER_BUDGET_CHARS) -> str:
     sections that carry claims and evidence.
 
     Each kept section gets up to an allowance (large for key sections, small for the rest).
-    If the allowances together exceed the budget, the allowances are lowered together until
-    the text fits: short sections stay whole and only the long ones give up room, so a paper
-    with many sections still shows something of each key one.
+    The allowances are raised or lowered together until the text fills the budget: short
+    sections stay whole and only the long ones give up room, so a paper with many sections
+    still shows something of each key one, and one that fits is there in full.
     """
     kept: list[tuple[Section, int]] = []
     for s in sections:
@@ -175,9 +175,9 @@ def select(sections: list[Section], budget: int = PAPER_BUDGET_CHARS) -> str:
     def used(level: float) -> int:
         return sum(min(len(s.text), int(cap * level)) for s, cap in kept)
 
-    level = 1.0
+    level = float(max(-(-len(s.text) // cap) for s, cap in kept))  # every section whole
     if used(level) > room:
-        lo, hi = 0.0, 1.0
+        lo, hi = 0.0, level
         for _ in range(30):  # bisection on the allowance level; used() is monotone in it
             mid = (lo + hi) / 2
             lo, hi = (mid, hi) if used(mid) <= room else (lo, mid)

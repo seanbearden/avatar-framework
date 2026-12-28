@@ -57,6 +57,8 @@ TAPS = "ratings/taps/"
 CARDS = "ratings/cards/"
 # What a ticket stands for when it is the result of something it tried, not a find.
 RESULT_PREFIX = "follow:"
+# The same for a project of its own from the hobbies study (hobbies_desk.py).
+HOBBY_PREFIX = "hobby:"
 # A card stays rateable this long. The chat bucket drops `ratings/` objects a little later
 # (infra/chat.tf), so the list `sync_taps` reads stays short.
 TICKET_TTL = timedelta(days=30)
@@ -233,6 +235,15 @@ def rate_result(lib: Library, follow_id: str, kind: str, at: str) -> str:
     return "rated"
 
 
+def rate_hobby(lib: Library, card: str, kind: str) -> str:
+    """His rating of a project of its own. It goes to the hobbies study and nowhere else."""
+    name = f"{HOBBY_PREFIX}rating:{card}"
+    if lib.get_cursor(name) == kind:
+        return "same as before"
+    lib.set_cursor(name, kind)
+    return "rated"
+
+
 def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
     """Record the taps not seen before as ratings. None when there is no chat bucket.
 
@@ -265,6 +276,8 @@ def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
         elif item_id.startswith(RESULT_PREFIX):
             # The result of something it tried (follow.py), not a find.
             outcome = rate_result(lib, item_id.removeprefix(RESULT_PREFIX), kind, tapped or "")
+        elif item_id.startswith(HOBBY_PREFIX):
+            outcome = rate_hobby(lib, item_id.removeprefix(HOBBY_PREFIX), kind)
         elif lib.get_item(item_id) is None:
             outcome = "the item is gone"
         else:

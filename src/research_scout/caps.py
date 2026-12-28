@@ -213,6 +213,7 @@ FOLLOW_MAX_USD_PER_DAY = 1.50  # inside the $6/day and $80/month above, never on
 FOLLOW_MAX_STARTS_PER_DAY = 6
 FOLLOW_MAX_CARDS_PER_DAY = 4
 FOLLOW_MAX_ROUNDS = 3  # the first try, and one more for each Useful on its result
+FOLLOW_MAX_PROOF_TRIES = 8  # proofs of one statement; each is a call paid from the two above
 
 # Speech for the Nest speaker (docs/speaker.md). Google Cloud Text-to-Speech gives the first million
 # characters of a Chirp 3 HD voice a month free, so within this it costs nothing.

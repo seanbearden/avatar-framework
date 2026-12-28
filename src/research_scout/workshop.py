@@ -893,6 +893,8 @@ def revise_one(
                 initial_feedback=talk.feedback_block(feedback),
                 carry=carry,
             )
+            if fix.status == "ready":
+                _push_revision(gh, cfg, pr, fix)
         except Exception as exc:
             if classify(exc):
                 # Nothing was answered: the review counts as unread again, for the next run.
@@ -904,37 +906,63 @@ def revise_one(
         status = "revised" if fix.status == "ready" else f"revision_{fix.status}"
         out: dict[str, Any] = {"pr": pr["url"], "status": status, "usd": fix.usd}
         if fix.status == "ready":
-            head = gh.head_sha(pr["fork"], pr["branch"])
-            gh.push_commit(
-                pr["fork"],
-                branch=pr["branch"],
-                base_sha=head,
-                files=fix.files,
-                message=f"{fix.title}\n\nRevision after review.\n\nAssisted-by: "
-                f"{cfg.model.model} (the owner's AI, github.com/{cfg.login})",
-                update=True,
-            )
-            url = gh.comment(
-                pr["repo"],
-                pr["number"],
-                talk.revision_comment(
-                    fix.summary,
-                    fix.tests,
-                    bool(fix.sandbox and fix.sandbox.fails_before_passes_after),
-                ),
-            )
-            talk.record_comment(
-                lib, url=url, repo=pr["repo"], number=pr["number"], kind="revision", now=now
-            )
+            # The commit is public, so it counts, whatever becomes of the comment.
             lib.db.execute(
                 "UPDATE workshop_prs SET revisions = revisions + 1 WHERE url = ?", (pr["url"],)
             )
-            out["comment"] = url
+            lib.db.commit()
+            text = talk.revision_comment(
+                fix.summary, fix.tests, bool(fix.sandbox and fix.sandbox.fails_before_passes_after)
+            )
+            try:
+                out["comment"] = gh.comment(pr["repo"], pr["number"], text)
+            except httpx.HTTPError as exc:  # a locked conversation, or no answer
+                out["no_comment"] = error_text(exc)
+            else:
+                talk.record_comment(
+                    lib,
+                    url=out["comment"],
+                    repo=pr["repo"],
+                    number=pr["number"],
+                    kind="revision",
+                    now=now,
+                )
         record_attempt(
             lib, issue=issue, topic="revision", fix=fix, now=now, status=status, pr_url=pr["url"]
         )
         return out
     return None
+
+
+def _push_revision(gh: Any, cfg: WorkshopConfig, pr: dict[str, Any], fix: Fix) -> None:
+    """Put the revision on the pull request's branch. What GitHub refuses is written into `fix`;
+    an outage is raised, and then nothing was pushed."""
+    head = ""
+    try:
+        head = gh.head_sha(pr["fork"], pr["branch"])
+        gh.push_commit(
+            pr["fork"],
+            branch=pr["branch"],
+            base_sha=head,
+            files=fix.files,
+            message=f"{fix.title}\n\nRevision after review.\n\nAssisted-by: "
+            f"{cfg.model.model} (the owner's AI, github.com/{cfg.login})",
+            update=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - told apart here
+        if head and _moved(gh, pr, head):
+            return  # only its answer got lost
+        if classify(exc) in ("rate", "down"):
+            raise
+        fix.status, fix.reason = "push_failed", error_text(exc)
+
+
+def _moved(gh: Any, pr: dict[str, Any], head: str) -> bool:
+    """Whether the branch has a new commit. Yes if that cannot be told: nothing is pushed twice."""
+    try:
+        return bool(gh.head_sha(pr["fork"], pr["branch"]) != head)
+    except httpx.HTTPError:
+        return True
 
 
 def open_pull_request(

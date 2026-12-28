@@ -95,13 +95,16 @@ def other(body: str) -> str:
     return "standby" if body == "primary" else "primary"
 
 
-def ntfy_notify(topic: str, token: str = "", server: str = "https://ntfy.sh") -> Notify:
+def ntfy_notify(
+    topic: str, token: str = "", server: str = "https://ntfy.sh", *, quiet: bool = False
+) -> Notify:
     def send(title: str, body: str) -> None:
         req = urllib.request.Request(
             f"{server.rstrip('/')}/{topic}",
             data=body.encode(),
             headers={"Title": title, "Tags": "rotating_light"}
-            | ({"Authorization": f"Bearer {token}"} if token else {}),
+            | ({"Authorization": f"Bearer {token}"} if token else {})
+            | ({"Priority": "low"} if quiet else {}),
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=20):  # noqa: S310 - fixed https host

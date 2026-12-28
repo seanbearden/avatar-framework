@@ -85,6 +85,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "education": frozenset({"enabled"}),
     "community": frozenset({"enabled"}),
     "coauthors": frozenset({"enabled"}),
+    "contests": frozenset({"enabled"}),
     "charts": frozenset({"enabled"}),
     "stocks": frozenset({"enabled"}),
     "lab": frozenset({"enabled"}),

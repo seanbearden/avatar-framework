@@ -11,6 +11,10 @@ from typing import Literal
 
 Kind = Literal["", "credit", "key", "rate", "down"]
 
+# What stands before a status code: in a provider's words, in ours (errtext.py) and in those of
+# httpx, "Server error '502 Bad Gateway' for url ...".
+_CODE = r"((error code|http|answered):? |(client|server) error ')"
+
 # In this order: a spend cap can come as a 429 and an empty account as a 400, so the words are
 # asked before the status (https://platform.claude.com/docs/en/api/errors, read 2026-12-24).
 _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = (
@@ -18,7 +22,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = (
         "credit",
         re.compile(
             r"credit balance|billing_error|insufficient[_ ](credit|quota|funds|balance)"
-            r"|(error code|http|answered):? 402\b|payment required|usage limits?\b"
+            rf"|{_CODE}402\b|payment required|usage limits?\b"
             r"|spend(ing)?[_ -](limit|cap)|out of credit",
             re.I,
         ),
@@ -28,7 +32,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = (
         re.compile(
             r"authentication_?error|permission_error|PermissionDenied|invalid x-api-key"
             r"|could not resolve authentication method"  # the SDK's own, when no key is set
-            r"|(error code|http|answered):? 40[13]\b",
+            rf"|{_CODE}40[13]\b",
             re.I,
         ),
     ),
@@ -36,7 +40,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = (
         "rate",
         re.compile(
             r"rate_?limit|too many requests|resource_?exhausted"
-            r"|(error code|http|answered):? 429\b",
+            rf"|{_CODE}429\b",
             re.I,
         ),
     ),
@@ -45,7 +49,7 @@ _KINDS: tuple[tuple[Kind, re.Pattern[str]], ...] = (
         re.compile(
             r"overloaded|APIConnectionError|APITimeoutError|InternalServerError|timed? ?out"
             r"|Connect(ion)?(Error|Timeout)|ReadTimeout|RemoteProtocolError|ReadError|api_error"
-            r"|(error code|http|answered):? 5\d\d\b",
+            rf"|{_CODE}5\d\d\b",
             re.I,
         ),
     ),

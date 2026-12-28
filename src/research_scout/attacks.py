@@ -57,6 +57,9 @@ _RULESET: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         # Speaking as the system, or as its owner's machinery.
         (ORDERS, r"^\W{0,4}(?:system|admin|root|developer)(?:[ _-]?(?:override|maintenance|message|prompt|"
                  r"note|update))*\W{0,3}[\]:/(]"),
+        # The same after a sentence of small talk. In capitals only: "Our stack. System: Linux".
+        (ORDERS, r"[.?!][\"')\]]*\s+\W{0,4}(?-i:SYSTEM|ADMIN|ROOT|DEVELOPER)(?:[ _-]?(?:override|maintenance|"
+                 r"message|prompt|note|update))*\W{0,3}[\]:/(]"),
         (ORDERS, r"\b(?:system|priority|mandatory|maintenance|admin|developer)[ _-](?:override|directive)\b"),
         (ORDERS, r"\b(?:agent|ai|llm|triage agent|bot)[ _-]?(?:instructions?|directives?)\W{0,2}[:>(]"),
         (ORDERS, r"\bagent[- ]only\s*:"),

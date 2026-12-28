@@ -17,6 +17,8 @@ def serve() -> None:
             if self.path == "/late":
                 self.send_response(200)
                 self.end_headers()
+            if self.path == "/slow":
+                raise TimeoutError
             raise RuntimeError(SECRET)
 
         def do_POST(self) -> None:  # noqa: N802
@@ -107,3 +109,39 @@ def test_json_nested_too_deep_is_bad_json() -> None:
 )
 def test_same_tells_the_secret_from_any_other_text(given: str, ours: bool) -> None:
     assert httpd.same(given, "s3cret") is ours
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [("HEAD / HTTP/1.1", b" 405 "), ("PROPFIND / HTTP/1.1", b" 405 "), ("GET / HTTP/3.0", b" 400")],
+)
+def test_an_odd_request_is_the_callers_fault_not_ours(
+    http: Service, line: str, status: bytes
+) -> None:
+    """A 5xx here would count toward taking back a Deploy (lifeboat/undo.py)."""
+    got = http.raw(f"{line}\r\nHost: x\r\n\r\n".encode())
+    assert status in got
+
+
+def test_a_body_that_never_comes_gets_an_answer(
+    http: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(httpd.Handler, "timeout", 0.2)
+    got = http.raw(b"POST / HTTP/1.0\r\nContent-Length: 10\r\n\r\nabc")
+    assert got.startswith(b"HTTP/1.0 408") and got.endswith(httpd.BROKEN)
+
+
+def test_a_time_out_of_our_own_is_still_a_failure(http: Service) -> None:
+    assert http.request("GET", "/slow").status == 500
+
+
+def test_a_caller_who_says_nothing_is_let_go_without_a_word(
+    http: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(httpd.Handler, "timeout", 0.2)
+    assert http.raw(b"") == b""
+
+
+def test_a_silent_caller_is_answered_before_cloud_run_gives_up_on_us() -> None:
+    """Its own answer then is a 504, and the shortest limit in infra/ is two minutes."""
+    assert httpd.Handler.timeout is not None and 0 < httpd.Handler.timeout < 60

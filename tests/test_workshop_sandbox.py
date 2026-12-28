@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import signal
 import subprocess
@@ -15,7 +16,10 @@ import sys
 import tarfile
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -81,7 +85,7 @@ def outside(tmp_path: Path) -> list[str]:
 
 
 def archive_job(
-    files: dict[str, str] | None = None, tests: list[str] | None = None, **kw: bool
+    files: dict[str, str] | None = None, tests: list[str] | None = None, **kw: Any
 ) -> ws.SandboxJob:
     return ws.SandboxJob("", SHA, files or {}, tests or [], archive=ARCHIVE, **kw)
 
@@ -527,3 +531,133 @@ def test_an_extra_pip_only_warns_about_is_not_taken_for_installed(
     assert [n for n in done if n.startswith("install ")] == [
         "install .[test]", "install .[tests]", "install .[dev]",
     ] * 2  # fmt: skip
+
+
+# --- the job file, the wait and the result ---------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux only")
+def test_nothing_runs_when_the_parent_cannot_be_protected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command could read this process's environment, with its tokens, from /proc."""
+
+    class Libc:
+        def prctl(self, *_: object) -> int:
+            return -1
+
+    started: list[object] = []
+    monkeypatch.setattr(ws.ctypes, "CDLL", lambda *_, **__: Libc())
+    monkeypatch.setattr(ws.subprocess, "Popen", lambda *a, **__: started.append(a))
+    with pytest.raises(OSError, match="could not protect"):
+        ws._run("step", [sys.executable, "-c", ""], tmp_path, 20, {})
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"extras": "dev; rm"}, "extras must be names"),
+        ({"extras": "dev,"}, "extras must be names"),
+        ({"archive": "jobs/../other.tar.gz"}, "archive must be"),
+        ({"packages": ["requests"], "script": "1"}, "packages must be from"),
+        ({"script": "1"}, "takes no archive"),
+        ({"script": "1", "archive": "", "files": {"a.py": "x"}}, "takes no archive and no patch"),
+        ({"script": "1", "archive": ""}, "no commit and no tests"),
+        ({"script": "1", "archive": "", "sha": "", "tests": ["tests/test_a.py"]}, "no commit"),
+    ],
+)
+def test_a_job_that_mixes_two_kinds_or_names_odd_things_is_refused(
+    change: dict[str, object], why: str
+) -> None:
+    archive_job().validate()
+    archive_job(extras="dev,test").validate()
+    ws.SandboxJob("", "", {}, [], script="1", packages=sorted(ws.SCRIPT_PACKAGES)).validate()
+    job = archive_job()
+    for name, value in change.items():
+        setattr(job, name, value)
+    with pytest.raises(ValueError, match=why):
+        job.validate()
+
+
+class Shelf(dict[str, bytes]):
+    """The sandbox bucket."""
+
+    def put(self, name: str, data: bytes) -> None:
+        self[name] = data
+
+
+def test_an_odd_job_is_refused_before_anything_is_written_or_started(tmp_path: Path) -> None:
+    odd, shelf = archive_job({"../x.py": ""}), Shelf()
+    cloud = ws.CloudRunSandbox(
+        bucket=shelf, project="p", region="r", bucket_name="b", http=object()
+    )
+    for go in (partial(ws.run_job, odd, tmp_path), partial(ws.run_script, odd, tmp_path),
+               partial(cloud.start, odd)):  # fmt: skip
+        with pytest.raises(ValueError, match="not a writable path"):
+            go()
+    assert not shelf and not list(tmp_path.iterdir())
+
+
+def test_the_local_runner_hands_over_the_archive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVATAR_WORKSHOP_LOCAL_SANDBOX", "1")
+    got: list[tuple[object, ...]] = []
+
+    def runner(job: ws.SandboxJob, folder: Path, *rest: object) -> ws.SandboxResult:
+        got.append((folder.is_dir(), *rest))
+        return ws.SandboxResult(job.id, True, None, None, [])
+
+    ws.LocalSandbox(runner=runner, bucket=Shelf({ARCHIVE: b"tar"})).run(archive_job())
+    ws.LocalSandbox(runner=runner).run(archive_job())
+    clone = ws.SandboxJob("https://github.com/a/b", SHA, {}, [])
+    ws.LocalSandbox(runner=runner, bucket=Shelf()).run(clone)
+    assert got == [(True, b"tar"), (True, None), (True,)]
+
+
+def test_the_job_in_the_cloud_writes_its_result_whatever_happens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job, shelf = archive_job(), Shelf()
+    with pytest.raises(FileNotFoundError, match=f"jobs/{job.id}.json"):
+        ws.sandbox_main(f"gs://b/jobs/{job.id}.json", shelf, tmp_path / "work")
+    shelf.put(f"jobs/{job.id}.json", json.dumps(asdict(job)).encode())
+    # The archive never came.
+    ws.sandbox_main(f"gs://b/jobs/{job.id}.json", shelf, tmp_path / "work")
+    assert json.loads(shelf[f"results/{job.id}.json"])["error"] == "the archive was not found"
+
+    def broken(*_: object) -> None:
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(ws, "run_job", broken)
+    ws.sandbox_main(f"gs://b/jobs/{job.id}.json", shelf, tmp_path / "work")
+    assert json.loads(shelf[f"results/{job.id}.json"])["error"] == "MemoryError: no room"
+
+
+def test_a_result_is_waited_for_and_not_for_ever(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(ws.time, "monotonic", lambda: clock[0])
+
+    class Http:
+        def post(self, *_: object, **__: object) -> object:
+            return object()
+
+    def go(shelf: Shelf, ready_at: float) -> tuple[ws.SandboxResult, list[float]]:
+        waits: list[float] = []
+        clock[0] = 0.0
+
+        def sleep(s: float) -> None:
+            waits.append(s)
+            clock[0] += s
+            if clock[0] >= ready_at:
+                done = ws.SandboxResult(job.id, True, None, None, [])
+                shelf.put(f"results/{job.id}.json", json.dumps(asdict(done)).encode())
+
+        box = ws.CloudRunSandbox(bucket=shelf, project="p", region="r", bucket_name="b",
+                                 wait_s=60, http=Http(), sleep=sleep)  # fmt: skip
+        return box.run(job), waits
+
+    job = archive_job()
+    found, waits = go(Shelf(), ready_at=30)
+    assert found.ok and waits == [15, 15]
+    late, waits = go(Shelf(), ready_at=90)
+    assert (late.ok, late.error, sum(waits)) == (False, "no result in time", 60)

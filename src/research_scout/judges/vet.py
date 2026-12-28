@@ -48,7 +48,7 @@ from pydantic import BaseModel, Field
 from .. import fence, quotes
 from ..details import MISSING, SCOUTING, fingerprint, kind_of, sketch
 from ..interests import InterestModel
-from ..ledger import Ledger, billable
+from ..ledger import BudgetExceeded, Ledger, billable, estimate_tokens
 from ..models import Item, Judgement
 from . import house_rules
 from .triage import JudgeError, fence_note
@@ -365,9 +365,17 @@ class VetJudge:
                 record = ""
         today = self.clock()
         prompt = build_prompt(item, interests, detail, record, today=today)
-        self.ledger.authorize(self.model_id, SYSTEM + prompt, self.max_output_tokens)
         try:
-            result = self._chain.invoke([("system", SYSTEM), ("human", prompt)])
+            with self.ledger.paid(
+                model=self.model_id,
+                input_tokens=estimate_tokens(SYSTEM + prompt),
+                max_tokens=self.max_output_tokens,
+                purpose="vet",
+                item_id=item.id,
+            ):
+                result = self._chain.invoke([("system", SYSTEM), ("human", prompt)])
+        except BudgetExceeded:
+            raise
         except Exception as exc:
             raise JudgeError(f"{type(exc).__name__}: {exc}") from exc
 

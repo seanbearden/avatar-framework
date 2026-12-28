@@ -22,13 +22,14 @@ If it does not fit under the caps the ledger raises BudgetExceeded and the run s
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from .. import fence
 from ..interests import InterestModel
-from ..ledger import Ledger, billable
+from ..ledger import Ledger, billable, estimate_tokens, was_paid
 from ..models import Item, Judgement
 from . import house_rules
 
@@ -162,7 +163,7 @@ class TriageJudge:
     def judge(self, item: Item, interests: InterestModel) -> Judgement:
         prompt = build_prompt(item, interests)
         self.ledger.authorize(self.model_id, self.system + prompt, self.max_output_tokens)
-        return self.read(item, interests, prompt, self.ask(prompt))
+        return self.read(item, interests, prompt, lambda: self.ask(prompt))
 
     # `judge` in its parts, for calls made side by side (turns.judge_together). Only `ask` may
     # run outside the main thread: the others use the library, whose connection belongs to it.
@@ -182,10 +183,23 @@ class TriageJudge:
         item: Item,
         interests: InterestModel,
         prompt: str,
-        result: Any,
+        answer: Callable[[], Any],
         purpose: str = "triage",
     ) -> Judgement:
-        """Book what the call cost and turn its answer into a judgement."""
+        """Book what the call cost and turn its answer into a judgement. One that came too late
+        may have been paid for all the same: it counts at its worst case."""
+        try:
+            result = answer()
+        except JudgeError as exc:
+            if was_paid(exc.__cause__ or exc):
+                self.ledger.record(
+                    model=self.model_id,
+                    input_tokens=estimate_tokens(self.system + prompt),
+                    output_tokens=self.max_output_tokens,
+                    purpose=purpose,
+                    item_id=item.id,
+                )
+            raise
         tin, tout = billable(
             getattr(result.get("raw"), "usage_metadata", None),
             self.system + prompt,

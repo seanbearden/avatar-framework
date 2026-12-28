@@ -43,6 +43,7 @@ from .quotas import fair_share
 from .read_more import PURPOSE as READ_MORE
 from .read_more import read_the_rest, reading_more
 from .sources import Source
+from .sources.arxiv import late_days
 
 DEFAULT_LOOKBACK = timedelta(days=3)
 PEER_SOURCE = "peers"  # peers.SOURCE: links other AI agents sent the avatar
@@ -114,6 +115,8 @@ def build_graph(
         for src in sources:
             if hasattr(src, "known"):  # it leaves out what the library already has
                 src.known = library.known_repos(src.name)
+            if hasattr(src, "again"):  # it reads a few older days once more, for what came late
+                src.again = library.papers_of(late_days(now))
             if hasattr(src, "brought"):  # it works down a list, each entry once
                 src.brought = library.brought_by(src.name)
                 setattr(src, "at_url", library.ids_by_url())  # noqa: B010 - not on every Source
@@ -424,8 +427,10 @@ def _vetting_picks(
     above = ranked[:max_items]
     taken = {i.id for i in above}
     peers = [i for i in pool if i.source == PEER_SOURCE and i.id not in taken]
-    # Few are vetted (config/models.yaml), so the ones closest to his problems go first.
-    peers.sort(key=lambda i: (last(i), -scores[i.id], i.published, i.id))
+    # Few are vetted (config/models.yaml): the ones sent to the avatar before those it found in
+    # posts by itself, because their senders wait for an answer, and closest to his problems first.
+    found = library.found_links() if peers else frozenset()
+    peers.sort(key=lambda i: (last(i), i.id in found, -scores[i.id], i.published, i.id))
     peers = fair_share(
         peers,
         _sender(library, peers),
@@ -457,8 +462,9 @@ def select_for_vetting(
     `vet.max_items`, a third of them kept for scouting finds while any wait. The bar is kept
     low on purpose (config/models.yaml): it is a floor under
     which triage saw nothing but shared words, and the slots are what choose, by rank. Reason
-    "peer": links other agents sent, whatever their triage score, best first, up to
-    `vet.peer_items`; the avatar tells those agents which of their links held up, and the owner sees
+    "peer": links other agents sent, then links it found in their posts, whatever their triage
+    score, best first, up to `vet.peer_items`; the avatar tells those agents which of their links
+    held up, and the owner sees
     the same in the digest, so every one of them gets a real check. Reason
     "exploration": a few items drawn at random from below the bar. Without those we would only
     ever learn what the vetter thinks of items triage liked, and could never tell whether the

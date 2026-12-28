@@ -3,6 +3,11 @@
 `http.server` runs a handler bare: an exception closes the connection without a word, and a
 `Content-Length` is whatever the caller wrote (-1 reads until the caller hangs up). `Handler`
 closes both doors once, for chat_serve, mcp_serve, peers_serve, phone_serve and vision_ingest.
+
+It also keeps a caller's own mistake out of the 5xx answers. `http.server` says 501 to a method it
+does not know and nothing at all to a body that never comes (Cloud Run then says 503 or 504), and
+the undo job takes back a Deploy when a service mostly answers 5xx (docs/undo.md). So five requests to
+a quiet service, from any scanner, could have taken one back.
 """
 
 from __future__ import annotations
@@ -16,14 +21,17 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 BROKEN = b'{"ok": false}'
+CALLERS_FAULT = {501: 405, 505: 400}  # what http.server calls our fault, and what it is
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30.0  # seconds without a byte from the caller, or without one taken, until we let go
+    _asked = False
     _answered = False
 
     def parse_request(self) -> bool:
         """Refuses a length that is no plain number before any route can read the body."""
-        self._answered = False
+        self._asked, self._answered = True, False
         if not super().parse_request():
             return False
         lengths = self.headers.get_all("Content-Length") or []
@@ -35,8 +43,15 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def handle_one_request(self) -> None:
+        self._asked = False
         try:
             super().handle_one_request()
+            if self._asked and not self._answered:
+                # A time-out, which http.server passes over in silence: the caller's own, or that
+                # of something a route was waiting for.
+                self.close_connection = True
+                slow = getattr(getattr(self.rfile, "raw", None), "_timeout_occurred", False)
+                self._refuse(408 if slow else 500)
         except ConnectionError:  # the caller hung up; there is nobody to answer
             self.close_connection = True
         except Exception:  # noqa: BLE001 - the caller gets a 500, the log gets the reason
@@ -47,6 +62,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._refuse(500)
                 except OSError:
                     pass
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        super().send_error(CALLERS_FAULT.get(code, code), message, explain)
 
     def send_response_only(self, code: int, message: str | None = None) -> None:
         self._answered = True

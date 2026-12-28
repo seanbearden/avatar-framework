@@ -20,6 +20,7 @@ import io
 import json
 import re
 import tarfile
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from . import fence
 from .caps import REVIEW_MAX_USD_PER_REVIEW
 from .errtext import error_text
+from .failkind import classify, timed_out
 from .ledger import estimate_tokens, list_price
 from .settings import load_yaml, validated
 
@@ -43,6 +45,8 @@ MAX_PATCH_CHARS = 300_000  # of all patches in the first message; the rest can s
 # Opus and Sonnet ($0.20 on $4.00, $0.10 on $2.00).
 CACHE_WRITE = 1.25
 CACHE_READ = 0.05
+TRIES = 3  # of one call, while the provider is busy or too slow
+WAIT_S = 10.0  # before the second try, and twice that before the third
 
 _HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)")
 
@@ -395,15 +399,24 @@ def check_findings(
     return kept[:limit], dropped
 
 
-def review(job: ReviewJob, tree: Tree, cfg: ReviewConfig, client: Any) -> ReviewResult:
+def review(
+    job: ReviewJob,
+    tree: Tree,
+    cfg: ReviewConfig,
+    client: Any,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> ReviewResult:
     """One review by one model. Every call must fit under what is left of the review's budget
-    even if it uses its whole output allowance, so the budget cannot be passed."""
+    even if it uses its whole output allowance, so the budget cannot be passed. A busy provider
+    is asked again here and not by the client, which would not say what its own tries cost."""
     prompt, unread = build_prompt(job, cfg.max_findings)
     out = ReviewResult(id=job.id, model=cfg.model, unread=unread)
     pin, pout = list_price(cfg.model)
     messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     context = estimate_tokens(SYSTEM + json.dumps(TOOLS) + prompt)
     told = False
+    failed = 0  # calls in a row
 
     def worst(tokens: int) -> float:
         return tokens * CACHE_WRITE * pin / 1e6 + cfg.max_output_tokens * pout / 1e6
@@ -424,8 +437,16 @@ def review(job: ReviewJob, tree: Tree, cfg: ReviewConfig, client: Any) -> Review
             )
         except Exception as exc:  # noqa: BLE001 - what was spent so far must still be counted
             print(f"review {job.id}: {error_text(exc)}")
+            if timed_out(exc):  # it may have been answered, and billed
+                out.usd += worst(context)
+            failed += 1
+            fits = out.usd + worst(context) <= cfg.usd_per_review
+            if failed < TRIES and fits and classify(exc) in ("rate", "down"):
+                sleep(WAIT_S * failed)
+                continue
             out.error = f"the model call failed ({type(exc).__name__})"
             return out
+        failed = 0
         usd, tin, tout = call_cost(cfg.model, msg.usage)
         out.turns += 1
         out.usd += usd

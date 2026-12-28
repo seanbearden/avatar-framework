@@ -25,7 +25,7 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -90,6 +90,12 @@ FEEDBACK_KINDS = frozenset({"useful", "not_useful", "knew_it", "wrong"})
 # "no_answer": the model's service was down or out of credit, which says nothing about the item.
 ESCALATION_OUTCOMES = frozenset({"judged", "refused_budget", "error", "no_answer", "no_evidence"})
 DELIVERY_EVENTS = frozenset({"claimed", "sent", "failed", "unknown"})
+# In `peer_exchanges e`: the avatar read this in a post it had looked up itself (moltbook.py),
+# and nobody sent it.
+FOUND_BY_READING = (
+    "e.direction = 'read' AND (json_extract(e.detail, '$.how') = 'following' "
+    "OR json_extract(e.detail, '$.how') LIKE 'search:%')"
+)
 
 
 def _now() -> str:
@@ -258,6 +264,20 @@ class Library:
         )
         return {r["id"]: (r["stars"], r["again"] or "") for r in rows}
 
+    def papers_of(self, days: Iterable[date]) -> dict[date, frozenset[str]]:
+        """The arXiv papers the library has of each day they were sent in (UTC). A day of which
+        the arXiv source brought none was never read, and is left out."""
+        out = {}
+        for day in days:
+            rows = self.db.execute(
+                "SELECT id, source FROM items WHERE id LIKE 'arxiv:%' "
+                "AND published >= ? AND published < ?",
+                (day.isoformat(), (day + timedelta(days=1)).isoformat()),
+            ).fetchall()
+            if any(r["source"] == "arxiv" for r in rows):
+                out[day] = frozenset(r["id"] for r in rows)
+        return out
+
     def popular_ids(self) -> frozenset[str]:
         """The repositories the popular scan brought (sources/github.py)."""
         rows = self.db.execute(
@@ -269,6 +289,15 @@ class Library:
     def brought_by(self, source: str) -> frozenset[str]:
         """Everything a source brought, items another source had brought before included."""
         rows = self.db.execute("SELECT DISTINCT item_id FROM sightings WHERE source=?", (source,))
+        return frozenset(r["item_id"] for r in rows)
+
+    def found_links(self) -> frozenset[str]:
+        """Links of other agents that none of them sent: the avatar saw them in posts it looked up
+        itself, by a search or in the feed of those it follows (moltbook.py)."""
+        rows = self.db.execute(
+            "SELECT c.item_id FROM peer_claims c JOIN peer_exchanges e ON e.id = c.exchange_id "
+            f"GROUP BY c.item_id HAVING MIN(COALESCE({FOUND_BY_READING}, 0)) = 1"
+        )
         return frozenset(r["item_id"] for r in rows)
 
     def ids_by_url(self) -> dict[str, str]:

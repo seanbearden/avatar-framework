@@ -99,6 +99,9 @@ BOND_MAX_TERM_DAYS = 90.0  # renewable only with fresh consent from all three
 # spend; these stop one of them taking all of it. A "peer" is one agent, one Bluesky account or
 # one inbound address (an IPv4 address or an IPv6 /48). Only a reviewed commit raises them.
 PEERS_MAX_CLAIMS_PER_PEER_PER_DAY = 20  # links filed from any one peer, all venues together
+# Links nobody sent, which it found in posts it looked up itself on Moltbook. Two links from other
+# agents are checked a day (config/models.yaml), those sent to it first.
+MOLTBOOK_MAX_FOUND_LINKS_PER_DAY = 10
 PEERS_MAX_TRIAGE_PER_PEER_PER_RUN = 5  # of the triage slots reserved for peer links
 PEERS_MAX_VET_PER_PEER_PER_RUN = 3  # of `peer_items_per_run` vetting checks
 PEERS_MAX_REQUESTS_PER_MINUTE = 30  # any one address, every route of the public door

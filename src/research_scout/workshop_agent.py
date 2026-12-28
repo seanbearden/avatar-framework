@@ -29,7 +29,7 @@ from langgraph.graph import END, START, StateGraph
 
 from . import fence, retries
 from .fence import clean_text as clean_text
-from .ledger import BudgetExceeded, Ledger, estimate_tokens, price
+from .ledger import BudgetExceeded, Ledger, estimate_tokens, price, was_paid
 from .workshop_sandbox import Sandbox, SandboxJob, SandboxResult, runnable
 
 MAX_TREE_PATHS = 1500
@@ -327,7 +327,12 @@ def build_fixer(
 
     def ask(prompt: str) -> dict[str, Any]:
         budget.authorize(model_id, SYSTEM + prompt, max_tokens)
-        text, tin, tout = chat(SYSTEM, prompt)
+        try:
+            text, tin, tout = chat(SYSTEM, prompt)
+        except Exception as exc:
+            if was_paid(exc):  # what it took is not known, so its worst case
+                budget.record(model_id, estimate_tokens(SYSTEM + prompt), max_tokens, item_id)
+            raise
         budget.record(model_id, tin, tout, item_id)
         return parse_json(text)
 
@@ -464,7 +469,10 @@ def build_fixer(
             return {
                 "sandbox": result,
                 "done": Fix(
-                    "tests_failed", result.error or "tests fail with the patch", tries=tries
+                    "tests_failed",
+                    result.error or "tests fail with the patch",
+                    sandbox=result,  # for the attempt's record
+                    tries=tries,
                 ),
             }
         return {"sandbox": result, **failed(state, result.summary()[-4000:])}

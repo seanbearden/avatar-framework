@@ -74,6 +74,14 @@ def timed_out(error: BaseException | str) -> bool:
     return _TIMEOUT.search(text) is not None
 
 
+def ask_again_in(error: BaseException, otherwise: float, most: float = 60.0) -> float:
+    """Seconds to leave a busy service alone before the same request: what it asked for in its
+    Retry-After, at most `most`, and `otherwise` when it did not say."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    said = str(headers.get("retry-after") or "")
+    return min(float(said), most) if re.fullmatch(r"\d+(\.\d+)?", said) else otherwise
+
+
 def failed_as(error: BaseException | str) -> str:
     """The outcome under which a judge's failed call is written down (library escalations). An
     outage says nothing about the item, so it does not send the item behind the others. A

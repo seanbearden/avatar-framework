@@ -20,7 +20,8 @@ MAX_AGE = timedelta(hours=36)  # a daily scout may be late; a day and a half is 
 OVERLAP = timedelta(days=1)
 MAX_LOOKBACK = timedelta(days=14)
 ARXIV_PAGE = 200
-ARXIV_MAX_PAGES = 10
+# 10,000 papers, the most arXiv pages through. Two weeks had 8,000 in December 2026.
+ARXIV_MAX_PAGES = 50
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 
 Fetch = Callable[[str], bytes]
@@ -95,9 +96,10 @@ def fetch_arxiv(
                 }
             )
         if reached_since or len(entries) < ARXIV_PAGE:
-            break
+            return out
         sleep(3.0)  # arXiv asks for about 3 seconds between calls
-    return out
+    # Part of the gap must not be marked as captured: the next check tries again.
+    raise RuntimeError(f"arXiv: {len(out)} papers did not reach back to {since.isoformat()}")
 
 
 def fetch_github(queries: list[str], since: datetime, fetch: Fetch) -> list[dict[str, Any]]:

@@ -123,6 +123,13 @@ def load_model_config(path: Path) -> ModelConfig:
     return validated(ModelConfig, load_yaml(path), path)
 
 
+def patience_s(max_output_tokens: int) -> float:
+    """How long to wait for a whole answer. It comes in one piece at the end, so the longest one
+    allowed must fit at a slow 50 tokens a second (Claude Sonnet 5.5 writes about three times as
+    fast): one given up on is lost, and still paid for."""
+    return max(60.0, max_output_tokens / 50)
+
+
 def make_chat_model(cfg: ModelSpec) -> Any:
     """Build the LangChain chat model. Retries are off: a failed call is skipped and logged, so
     one bad item cannot multiply spend."""
@@ -156,7 +163,7 @@ def make_chat_model(cfg: ModelSpec) -> Any:
             max_tokens=cfg.max_output_tokens,
             reasoning_effort=cfg.effort,
             max_retries=0,
-            default_request_timeout=60.0,
+            default_request_timeout=patience_s(cfg.max_output_tokens),
             api_key=key,
             base_url=os.environ.get("ARENA_BASE_URL", ARENA_BASE_URL),
         )
@@ -168,7 +175,7 @@ def make_chat_model(cfg: ModelSpec) -> Any:
             max_tokens=cfg.max_output_tokens,
             reasoning_effort=cfg.effort,
             max_retries=0,
-            default_request_timeout=60.0,
+            default_request_timeout=patience_s(cfg.max_output_tokens),
         )
     from langchain_google_vertexai.model_garden import ChatAnthropicVertex
 

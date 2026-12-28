@@ -109,7 +109,7 @@ def judge_together(
                 item, notes, prompt, worst = running.pop(call)
                 judge.ledger.release(worst)
                 try:
-                    j = judge.read(item, interests, prompt, call.result(), purpose)
+                    j = judge.read(item, interests, prompt, call.result, purpose)
                 except JudgeError as exc:
                     if classify(exc) == "rate" and item.id not in asked_again:
                         asked_again.add(item.id)

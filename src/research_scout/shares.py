@@ -43,9 +43,10 @@ The order
     the feed shows the cards with the lowest such numbers; of two that are level, the one the
     judges put first. A weight of 2 halves the place of every card of a lane and a weight of
     one half doubles it. So a lane's first cards hardly move, and its cards near the cut move
-    in or out. With every weight at 1 this is the judges' order. Update cards are not part of
-    it (they come first, as before), and neither are the day's finds. Whatever is chosen is
-    shown in the judges' order.
+    in or out. A card that comes in stood further down than the card it pushes out, so a
+    slot goes only to a lane with a larger weight. With every weight at 1 this is the judges'
+    order. Update cards are not part of it (they come first, as before), and neither are the
+    day's finds. Whatever is chosen is shown in the judges' order.
 
 The last slot
     `explore` slots of a full feed are filled last and differently: with the best waiting
@@ -61,7 +62,8 @@ What is written down
     `lane_weights`: each week's weights with the sums behind them. `feed_shares`: per feed
     and lane, the cards the judges' order alone gave it, the cards the weighted order gave
     it, and the cards it had in the feed as it was claimed. `explore_slots`: each card that
-    came in through the last slot. `/score` says from these which lanes gained or lost slots.
+    came in through the last slot. `/score` says from these which lanes gained or lost slots,
+    and the scout job's log says how many slots moved, without the lanes.
     A card the last slot brought in for the week's goal (goal.py) is in `explore_slots` too,
     and `/score` says those apart from the ones the slot's own rule brought in.
 
@@ -508,6 +510,14 @@ def moves_since(lib: Library, made: datetime) -> Moves:
     return _tally(lib, [r for r in rows if (parse_ts(r["made_at"]) or NEVER) >= made])
 
 
+def _two_weeks(lib: Library, tz: tzinfo, now: datetime) -> tuple[Moves, Moves]:
+    """What the weights and the last slot did to last week's feeds, and to this week's so
+    far. A week is his: Sunday to Saturday on his clock."""
+    this_week = week_of(now.astimezone(tz).date())
+    week = timedelta(days=7)
+    return moves(lib, this_week - week, this_week), moves(lib, this_week, this_week + week)
+
+
 def _moved_words(name: str, m: Moves) -> list[str]:
     """One or two sentences on a week's feeds; none when no feed was written down."""
     if not m.feeds:
@@ -562,10 +572,8 @@ def text(lib: Library, tz: tzinfo, now: datetime) -> str:
         f"By chance alone the weight of a lane with {middle.slots:.0f} slots lies between "
         f"{1 / middle.spread:.2f} and {middle.spread:.2f}, about 19 times in 20."
     )
-    this_week = week_of(now.astimezone(tz).date())
-    week = timedelta(days=7)
-    told = _moved_words("Last week", moves(lib, this_week - week, this_week))
-    told += _moved_words("This week so far", moves(lib, this_week, this_week + week))
+    last, this = _two_weeks(lib, tz, now)
+    told = _moved_words("Last week", last) + _moved_words("This week so far", this)
     return "\n".join(lines + ([""] + told if told else []))
 
 
@@ -597,4 +605,11 @@ def run(lib: Library, cfg: SharesConfig, m: float, tz: tzinfo, now: datetime) ->
         summary["week"] = rows[0].week
         summary["lowest"] = min(r.weight for r in rows)
         summary["highest"] = max(r.weight for r in rows)
+    # What the weights did, as `/score` says it but in counts: the feeds written down last
+    # week and this week so far, and the slots the weights moved in them. So a run's log
+    # shows whether they move a slot at all. Before the first weights none can move, and
+    # both counts of slots are 0.
+    last, this = _two_weeks(lib, tz, now)
+    summary["feeds"] = {"last_week": last.feeds, "this_week": this.feeds}
+    summary["moved"] = {"last_week": last.moved, "this_week": this.moved}
     return {"summary": summary, "text": text(lib, tz, now)}

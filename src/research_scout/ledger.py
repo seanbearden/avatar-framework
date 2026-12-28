@@ -20,6 +20,7 @@ from typing import Any
 
 from .caps import Caps
 from .clock import day_and_month, utc_iso
+from .failkind import timed_out
 from .library import Library
 
 PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
@@ -42,6 +43,22 @@ VERTEX_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
 
 class BudgetExceeded(RuntimeError):
     pass
+
+
+class Unusable(ValueError):
+    """An answer came that is of no use: declined, cut off, or not what was asked for. It was
+    paid for all the same, so it carries what it took."""
+
+    def __init__(self, message: str, input_tokens: int, output_tokens: int) -> None:
+        super().__init__(message)
+        self.input_tokens, self.output_tokens = input_tokens, output_tokens
+
+
+def was_paid(exc: BaseException) -> bool:
+    """Did this failed call cost money? An answer that cannot be used did. One that came too
+    late may have, and is counted. A provider that refused the call or broke down charges
+    nothing."""
+    return isinstance(exc, ValueError) or timed_out(exc)
 
 
 def is_free(model: str) -> bool:
@@ -210,6 +227,34 @@ class Ledger:
             item_id=item_id,
         )
         return usd
+
+    @contextmanager
+    def paid(
+        self,
+        *,
+        model: str,
+        input_tokens: int,
+        max_tokens: int,
+        purpose: str,
+        item_id: str | None = None,
+    ) -> Iterator[None]:
+        """Around one call, which starts only if its worst case fits. What a good answer cost,
+        the caller records. What a useless one cost is recorded here, or no cap would ever see
+        it: at its true size when that is known, else at the worst case."""
+        self.authorize_tokens(model, input_tokens, max_tokens)
+        try:
+            yield
+        except Exception as exc:
+            if was_paid(exc):
+                known = exc if isinstance(exc, Unusable) else None
+                self.record(
+                    model=model,
+                    input_tokens=known.input_tokens if known else input_tokens,
+                    output_tokens=known.output_tokens if known else max_tokens,
+                    purpose=purpose,
+                    item_id=item_id,
+                )
+            raise
 
     def reserve(
         self,

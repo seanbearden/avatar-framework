@@ -1,14 +1,17 @@
 """One structured question to Claude over the Anthropic API: a prompt in, a checked object out.
 
 The lanes that draft (interview, persona, ideas, time savers, presence, hardware) all ask this
-way. Each keeps its own prompt, schema and budget; the ledger is still charged by the caller.
+way. Each keeps its own prompt, schema and budget; the ledger is still charged by the caller,
+who asks inside `Ledger.paid`, so that an answer of no use is charged too.
 """
 
 from __future__ import annotations
 
 from typing import Any, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+
+from .ledger import Unusable, estimate_tokens
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -44,22 +47,25 @@ def ask_parsed(
     what: str,
     effort: str = "",
 ) -> tuple[T, int, int]:
-    """(the answer, tokens in, tokens out). Raises ValueError, naming `what` was asked for, when
+    """(the answer, tokens in, tokens out). Raises Unusable, naming `what` was asked for, when
     the model declined, was cut off or gave nothing that fits `schema`. `effort` bounds how long
     it thinks, which counts towards `max_tokens`; "" leaves the model's own default."""
     more: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
-    resp = client.messages.parse(
-        model=model,
-        max_tokens=max_tokens,
-        system=system,
-        messages=[{"role": "user", "content": prompt}],
-        output_format=schema,
-        **more,
-    )
+    try:
+        resp = client.messages.parse(
+            model=model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": prompt}],
+            output_format=schema,
+            **more,
+        )
+    except ValidationError as exc:
+        # The library reads the answer itself, and drops one that was cut off with its count. So
+        # it is charged at its worst.
+        why = f"no {what} (cut off, or not in the shape asked for)"
+        raise Unusable(why, estimate_tokens(system + prompt), max_tokens) from exc
+    tin, tout = int(resp.usage.input_tokens), int(resp.usage.output_tokens)
     if unusable(resp) or resp.parsed_output is None:
-        raise ValueError(f"no {what} ({resp.stop_reason})")
-    return (
-        schema.model_validate(resp.parsed_output),
-        int(resp.usage.input_tokens),
-        int(resp.usage.output_tokens),
-    )
+        raise Unusable(f"no {what} ({resp.stop_reason})", tin, tout)
+    return schema.model_validate(resp.parsed_output), tin, tout

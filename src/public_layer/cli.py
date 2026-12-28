@@ -81,6 +81,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not cfg.pypi:
             print("off: pypi is false in config/public_layer.yaml")
             return 0
+        if gone := export.missing_terms(cfg):
+            print(f"refused: no private words in {', '.join(gone)} (term_env_required)")
+            return 1
         with httpx.Client(timeout=60, follow_redirects=True) as client:
             to = cfg.destination
             day = datetime.now(UTC).date()

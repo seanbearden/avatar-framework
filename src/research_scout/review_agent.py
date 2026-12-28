@@ -166,7 +166,7 @@ class Tree:
         lines = self.files[path].splitlines()
         start = max(1, start)
         end = min(len(lines), end if end >= start else start + READ_LINES, start + READ_LINES - 1)
-        shown = [f"{n}\t{lines[n - 1][:MAX_LINE_CHARS]}" for n in range(start, end + 1)]
+        shown = [f"{n}\t{fence.short(lines[n - 1], MAX_LINE_CHARS)}" for n in range(start, end + 1)]
         return f"{path}, lines {start} to {end} of {len(lines)}\n" + "\n".join(shown)
 
     def search(self, text: str, under: str) -> str:
@@ -179,7 +179,7 @@ class Tree:
                 continue
             for n, line in enumerate(self.files[path].splitlines(), 1):
                 if text in line:
-                    hits.append(f"{path}:{n}: {line.strip()[:MAX_LINE_CHARS]}")
+                    hits.append(f"{path}:{n}: {fence.short(line.strip(), MAX_LINE_CHARS)}")
                     if len(hits) == MAX_HITS:
                         return "\n".join(hits) + f"\n(first {MAX_HITS} only; narrow it)"
         return "\n".join(hits) or "no matches"
@@ -343,7 +343,7 @@ def build_prompt(job: ReviewJob, max_findings: int) -> tuple[str, list[str]]:
         f"Pull request {job.number} in {job.repo}, into {job.base}"
         f"{', still a draft' if job.draft else ''}. Report at most {max_findings} findings, the "
         "most important first.\n\nTitle and description:\n"
-        f"{_fenced(job.title + chr(10) * 2 + (job.body or '(no description)')[:20_000])}\n\n"
+        f"{_fenced(job.title + chr(10) * 2 + fence.short(job.body or '(no description)', 20_000))}\n\n"
         f"Files changed:\n{_fenced(chr(10).join(listing))}\n\n"
         f"Patches:\n{_fenced((chr(10) * 2).join(patches) or '(none)')}"
     )

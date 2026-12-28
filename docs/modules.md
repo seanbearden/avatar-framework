@@ -129,6 +129,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/stopbutton.py`](../src/research_scout/stopbutton.py) | The stop button on the owner's desk, and /stop on Telegram: the whole avatar stops (docs/stopbutton.md). |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
 | [`research_scout/taste.py`](../src/research_scout/taste.py) | What his useful ratings have in common: a second forecaster, tried beside the first. |
+| [`research_scout/telegram_style.py`](../src/research_scout/telegram_style.py) | Presentation for the Telegram Bot API, shared by chat and background jobs. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |
 | [`research_scout/workshop.py`](../src/research_scout/workshop.py) | The avatar's workshop: small, disclosed pull requests to open-source projects in the owner's fields. |
 | [`research_scout/workshop_agent.py`](../src/research_scout/workshop_agent.py) | The fix loop: read an issue, change a few lines, prove it in the sandbox, review it, or give up. |

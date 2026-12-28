@@ -64,9 +64,15 @@ def classify(error: BaseException | str) -> Kind:
     return next((kind for kind, words in _KINDS if words.search(text)), "")
 
 
+def timed_out(error: BaseException | str) -> bool:
+    """The question went out and no answer came in time. It may have been answered, and billed."""
+    text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    return _TIMEOUT.search(text) is not None
+
+
 def failed_as(error: BaseException | str) -> str:
     """The outcome under which a judge's failed call is written down (library escalations). An
     outage says nothing about the item, so it does not send the item behind the others. A
     timeout may: an item too long to judge times out every time and would hold up the rest."""
     text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
-    return "no_answer" if classify(text) and not _TIMEOUT.search(text) else "error"
+    return "no_answer" if classify(text) and not timed_out(text) else "error"

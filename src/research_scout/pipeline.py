@@ -28,6 +28,7 @@ from langgraph.graph import END, START, StateGraph
 from . import allowance
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
 from .details import MISSING, SCOUTING, kind_of
+from .errtext import error_text
 from .failkind import failed_as
 from .held import work_held
 from .interests import InterestModel
@@ -120,7 +121,7 @@ def build_graph(
             answers = list((pool.map if fetch_together else map)(read, sources))
         for src, items in zip(sources, answers, strict=True):
             if isinstance(items, Exception):
-                errors[src.name] = f"{type(items).__name__}: {items}"
+                errors[src.name] = error_text(items)
                 continue
             counts[src.name] = {"fetched": len(items), "new": 0, "changed": 0}
             # A source made of several feeds reports the ones that failed without losing the
@@ -196,7 +197,7 @@ def build_graph(
                 "held": work_held(library, vet, interests, run_id, now=now, time_left=time_left)
             }
         except Exception as exc:  # noqa: BLE001 - the pile never fails the scout run
-            return {"held": {"error": f"{type(exc).__name__}: {exc}"[:300]}}
+            return {"held": {"error": error_text(exc)}}
 
     # What the vetter held is followed up in the same run: free looks for new evidence, and a
     # second look only where there is some (held.py).
@@ -219,7 +220,7 @@ def build_graph(
                 )
             }
         except Exception as exc:  # noqa: BLE001 - the looks never fail the scout run
-            return {"looks": {"error": f"{type(exc).__name__}: {exc}"[:300]}}
+            return {"looks": {"error": error_text(exc)}}
 
     # The looks his useful ratings earned (allowance.py) come last, so that no other step of
     # the run has less time or less room under the caps because of them.
@@ -604,7 +605,7 @@ def run_scout(
         )
         state: ScoutState = graph.invoke({})
     except Exception as exc:
-        library.finish_run(run_id, "failed", {"error": f"{type(exc).__name__}: {exc}"})
+        library.finish_run(run_id, "failed", {"error": error_text(exc)})
         raise
     summary: dict[str, Any] = {
         "run_id": run_id,

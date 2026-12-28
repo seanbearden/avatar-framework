@@ -28,6 +28,21 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol
 
 MAX_ROWS = 5000
+# What a skill that reads a website may read of the library: what the scout found in public, and
+# how it scored. A fetched address can carry words out, and the library also holds the owner's answers,
+# people and figures. A table that is not named here is refused, so a new one starts private.
+OUTWARD_TABLES: dict[str, frozenset[str]] = {  # table: the columns kept back
+    "items": frozenset(),
+    "sightings": frozenset(),
+    "judgements": frozenset({"payload", "problem_id"}),  # these say what he cares about
+    "escalations": frozenset(),
+    "held_items": frozenset(),
+    "figures": frozenset(),
+    "lab_runs": frozenset(),
+    "model_prices": frozenset(),
+    "json_each": frozenset(),
+    "json_tree": frozenset(),
+}
 MAX_TEXT = 8000
 MAX_PUSH = 200
 
@@ -90,6 +105,19 @@ def rows(conn: sqlite3.Connection, sql: str, params: tuple[Any, ...]) -> list[di
     return [dict(zip(names, r, strict=True)) for r in cur.fetchmany(MAX_ROWS)]
 
 
+def outward_only(conn: sqlite3.Connection) -> None:
+    """From here on this connection reads OUTWARD_TABLES and nothing else."""
+
+    def may(action: int, a: str | None, b: str | None, _db: str | None, _by: str | None) -> int:
+        if action == sqlite3.SQLITE_READ:
+            kept = OUTWARD_TABLES.get(a or "")
+            return sqlite3.SQLITE_DENY if kept is None or (b or "") in kept else sqlite3.SQLITE_OK
+        allowed = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
+        return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY
+
+    conn.set_authorizer(may)
+
+
 def library_for_tests() -> sqlite3.Connection:
     """An empty library in memory with the real schema, for a skill's tests to fill."""
     from ..library import Library
@@ -108,7 +136,13 @@ class FakeContext:
     fetched: list[str] = field(default_factory=list)
 
     def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-        return rows(self.db, sql, params)
+        if not self.hosts:
+            return rows(self.db, sql, params)
+        outward_only(self.db)  # as in a real run; the test itself still fills any table
+        try:
+            return rows(self.db, sql, params)
+        finally:
+            self.db.set_authorizer(None)
 
     def fetch(self, url: str) -> str:
         self.fetched.append(url)

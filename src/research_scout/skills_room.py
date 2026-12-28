@@ -263,6 +263,8 @@ def reader_room(pipe: Pipe, start: dict[str, Any]) -> None:
     conn.execute("PRAGMA query_only = ON")
     conn.execute("PRAGMA temp_store = MEMORY")  # a big sort meets the memory limit, not the disk
     conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    if start["outward"]:
+        base.outward_only(conn)
     filtered = shut(start["memory_mb"], start["seconds"], COMPUTE | SQLITE)
     pipe.send({"ready": filtered})
     while True:

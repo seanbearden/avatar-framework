@@ -247,12 +247,6 @@ def test_a_token_inside_a_url_setting_is_not_passed_on(
 
 
 @pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="needs Linux /proc")
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="BUG (LocalSandbox; the cloud job holds no secrets): a command can read the "
-    "parent's whole environment from /proc/<parent>/environ.",
-)
 def test_a_command_cannot_read_the_parents_environment_from_proc(tmp_path: Path) -> None:
     # A parent of its own: /proc shows the environment a process started with.
     child = "import os; print(open(f'/proc/{os.getppid()}/environ').read())"

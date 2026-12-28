@@ -125,6 +125,16 @@ def any_of(words: Iterable[str]) -> str:
     return parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
 
 
+def phone_pattern(term: str) -> str:
+    """For a term that is a phone number: its digits, however they are grouped, with or without
+    the country code. "" for any other term."""
+    digits = re.sub(r"\D", "", term)
+    if re.search(r"[^\d\s().+/-]", term) or not 10 <= len(digits) <= 15:
+        return ""
+    national = digits[-10:]
+    return r"(?<!\d)(?:\+?\d{1,3}[\s().+/-]{0,3})?" + r"[\s().+/-]{0,3}".join(national) + r"(?!\d)"
+
+
 def fold(text: str) -> str:
     """The text without accents and without characters nobody sees, either of which would hide a
     name from an exact match."""
@@ -155,6 +165,8 @@ class Checker:
         clean = sorted({t.strip() for t in terms if len(t.strip()) >= 3}, key=len, reverse=True)
         # The same terms as runs of words, to find one that is broken over lines, by its first two.
         clean += [f for t in clean if (f := fold(t)) != t]
+        phones = dict.fromkeys(p for t in clean if (p := phone_pattern(t)))
+        self.phone_rx = re.compile("|".join(phones)) if phones else None
         self.runs: dict[tuple[str, str], list[tuple[str, ...]]] = {}
         for t in clean:
             run = tuple(w for w, _ in _words(t))
@@ -178,7 +190,7 @@ class Checker:
             for name, rx in self.rules:
                 if any(not self._allowed(m.group(0)) for m in rx.finditer(text)):
                     out.append(name)
-            if self.term_rx is not None and self.term_rx.search(text):
+            if any(rx is not None and rx.search(text) for rx in (self.term_rx, self.phone_rx)):
                 out.append("private-term")
         return list(dict.fromkeys(out))
 
@@ -326,8 +338,10 @@ def harvest_env(names: Iterable[str], env: dict[str, str] | None = None) -> set[
         if not raw.strip():
             continue
         try:
-            leaves = list(_strings(json.loads(raw)))
+            data = json.loads(raw)
         except ValueError:
-            leaves = raw.splitlines()
+            data = None
+        # One bare number is JSON too, and is a term like any other line.
+        leaves = list(_strings(data)) if isinstance(data, dict | list | str) else raw.splitlines()
         terms.update(s.strip() for s in leaves if len(s.strip()) >= 4)
     return terms

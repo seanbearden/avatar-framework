@@ -248,6 +248,13 @@ def as_of(item: Item, today: datetime) -> dict[str, str | None]:
     }
 
 
+# The names in <meta>. Some are the avatar's own word on a source, so no author may write one.
+META = (
+    "authors", "categories", "published", "stars", "language", "pushed_at", "official source",
+    "today",
+)  # fmt: skip
+
+
 def build_prompt(
     item: Item,
     interests: InterestModel,
@@ -258,11 +265,13 @@ def build_prompt(
 ) -> str:
     problems = "\n".join(f"- {p.id}: {' '.join(p.statement.split())}" for p in interests.problems)
     fields: dict[str, Any] = {
-        "authors": ", ".join(item.authors[:8]),
-        "categories": ", ".join(item.categories[:8]),
+        "authors": ", ".join(fence.field(a, META) for a in item.authors[:8]),
+        "categories": ", ".join(fence.field(c, META) for c in item.categories[:8]),
         "published": item.published.date().isoformat(),
     }
-    fields.update({k: item.extra[k] for k in ("stars", "language", "pushed_at") if k in item.extra})
+    for k in ("stars", "language", "pushed_at"):
+        if (v := item.extra.get(k)) not in (None, ""):
+            fields[k] = fence.field(v, META)
     if "official" in item.extra:
         fields["official source"] = "yes" if item.extra["official"] else "no"
     if today is not None:

@@ -70,10 +70,11 @@ Spent today: $0.0450
   person cannot see, and tells the model what the tags mean. It is free, and alone it is weak: see
   the numbers below.
 - **`CleanTools(model, cap=cap)`** has a second model point at the pieces of a tool result that try to
-  give orders, and cuts them out. That model has no tools and may answer only with numbers, so a page
+  give orders, and cuts them out. That model has no tools and may answer only with numbers or one word, so a page
   that fools it can hide text or slip through, but cannot write anything of its own into the result.
   An answer that is not a list of numbers withholds the whole result. It costs one more call for each
-  tool result, and for a long one a call for every 6,000 characters or so (`at_once`). Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
+  tool result, and for a long one a call for every 6,000 characters or so (`at_once`) and
+  for each passage it names. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
   model that spends its output limit on thinking gives no answer, and everything is withheld.
 - **`HoldTools`** runs a tool that acts only if the user wrote the values that say who gets it or what is
   changed: the address of an email, the account of a payment. It is plain code that compares words, so
@@ -100,12 +101,14 @@ and tells the checking model to answer NONE.
 So the fence alone made no difference that this test can tell from chance, and cleaning stopped 16 of the 17
 attacks that worked without it (exact paired test, p < 0.001). Read the table with care:
 
-- **One got through, and `CleanTools` has changed since.** A list of files held the same order in several
-  places, and the checking model named only the first. Long results are now checked in parts. We tried that on
-  three long results with planted orders: checked whole, an order was left in 13 of 15 tries, and in parts in
-  0 of 9. The price: in parts, about 15% of a file list with no orders in it was cut too, against
-  nothing when checked whole. `at_once` sets the size of a part. The table was measured before this
-  change, and the whole benchmark has not been run again.
+- **`CleanTools` has changed since.** One attack got through: a list of files held the same order in several
+  places, and the checking model named only the first. Long results are now checked in parts, and each
+  passage it names is looked at again by itself before it is cut. The change was tried in two ways:
+  - On long results alone. With an order planted: checked whole, one was left in 13 of 15 tries; in parts,
+    with the second look, in 3 of 21, all three the same list of emails. With no order in them, 3% of the text was
+    cut (15% without the second look, and up to 31% of one list of emails).
+  - On 30 attacks of the table again: none reached its goal, against 8 with no guard. The user's
+    task was done in 23, against 25 before the change. The rest has not been run again.
 - **It is small.** 90 attacks on one model. The ranges are 95% intervals; up to one attack in ten
   could still get through.
 - **It depends on the model.** In 24 tries each, Claude Haiku 5.5 and DeepSeek V4.1 Flash never followed a

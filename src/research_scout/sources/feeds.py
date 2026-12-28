@@ -24,6 +24,7 @@ from email.utils import parsedate_to_datetime
 
 import httpx
 
+from ..errtext import error_text
 from ..interests import Feed, InterestModel
 from ..models import Item
 from .base import register
@@ -197,7 +198,7 @@ class FeedSource:
                             f"{len(entries)} read"
                         )
                 except (httpx.HTTPError, ET.ParseError) as exc:
-                    self.warnings[feed.name] = f"{type(exc).__name__}: {exc}"[:200]
+                    self.warnings[feed.name] = error_text(exc, 200)
                     continue
                 for item in entries:
                     if item.published >= since:

@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 
 from ..details import README_START_CHARS, hf_card, hf_post, plain_start
+from ..errtext import error_text
 from ..interests import HuggingFace, InterestModel
 from ..models import Item
 from .base import BAD_ENTRY, register, skipped_note
@@ -170,7 +171,7 @@ class HuggingFaceSource:
                 try:
                     items = read()
                 except (httpx.HTTPError, ValueError) as exc:
-                    self.warnings[part] = f"{type(exc).__name__}: {exc}"[:200]
+                    self.warnings[part] = error_text(exc, 200)
                     continue
                 for item in items:
                     found.setdefault(item.id, item)

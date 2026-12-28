@@ -23,6 +23,7 @@ printed. There `before` is the project's own tests and `after` is the script.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
 import json
 import os
@@ -52,6 +53,9 @@ SCRIPT_TESTS_TIMEOUT_S = 180
 SCRIPT_PACKAGES = frozenset({"numpy", "scipy"})
 _SAFE_TEST = re.compile(r"^[A-Za-z0-9_./-]+\.py(::[A-Za-z0-9_\[\]-]+)*$")
 _NO_EXTRA = "does not provide the extra"  # pip's warning, and it still exits 0
+_PR_SET_DUMPABLE, _PR_CAPBSET_DROP = 4, 24  # Linux prctl options
+# CAP_SYS_PTRACE, CAP_SYS_ADMIN, CAP_PERFMON: with any of these, root reads every process.
+_LOOKS_INTO_OTHERS = (19, 21, 38)
 
 
 def runnable(test: str) -> bool:
@@ -169,6 +173,18 @@ def _run(name: str, argv: list[str], cwd: Path, timeout: int, env: dict[str, str
     """One command and whatever it started: they end together. Its output goes to files, so a
     child that keeps them open holds nothing up, and a flood is never read whole."""
     t0 = time.monotonic()
+    if sys.platform == "linux":
+        # A clean child environment does not hide /proc/<parent>/environ. Keep the parent
+        # non-dumpable after the command exits too, in case a descendant outlives it.
+        libc = ctypes.CDLL(None, use_errno=True)
+        zero = ctypes.c_ulong(0)
+        if libc.prctl(_PR_SET_DUMPABLE, zero, zero, zero, zero) != 0:
+            err = ctypes.get_errno()
+            raise OSError(err, f"could not protect the parent environment: {os.strerror(err)}")
+        # Root may read any process, flag or not. What it starts from here on goes without the
+        # rights that let it. Refused to everyone else, who never had them.
+        for right in _LOOKS_INTO_OTHERS:
+            libc.prctl(_PR_CAPBSET_DROP, ctypes.c_ulong(right), zero, zero, zero)
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         p = subprocess.Popen(  # noqa: S603 - argv built here, never from the model
             argv, cwd=cwd, env=env, stdout=stdout, stderr=stderr, start_new_session=True

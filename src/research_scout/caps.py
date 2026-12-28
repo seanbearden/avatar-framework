@@ -194,6 +194,11 @@ VENDOR_MAX_ANSWERS_PER_PUSH = 3  # confirmed answers added to the funding push
 # Rung 3 groundwork (vendor_widgets.py): which chat widget a program page embeds and whether the
 # site's terms ban agents. Reads only, at most this many hosts a run, each at most monthly.
 VENDOR_MAX_WIDGET_SCANS_PER_RUN = 6
+# Rung 3 (vendor_chat.py): each conversation costs the vendor about a dollar (Intercom's price is
+# $0.99), so these are small. Checked before the browser starts.
+VENDOR_MAX_WIDGET_CHATS_PER_WEEK = 3
+VENDOR_MAX_WIDGET_CHATS_PER_HOST_PER_MONTH = 1
+VENDOR_MAX_TURNS_PER_CHAT = 3  # the question and two follow-ups
 
 # Reviews of the owner's pull requests, only when he asks for one (docs/reviews.md). Config can lower
 # these; only a reviewed commit raises them.

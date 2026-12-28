@@ -135,10 +135,14 @@ def maintainer_feedback(
 
 
 def feedback_block(feedback: list[dict[str, str]]) -> str:
+    """The maintainers' words for the model. Too much of it loses the oldest, not the newest."""
     return (
         "<untrusted>\n"
         + fence.clean(
-            "\n\n".join(f"[{f['kind']}] {f['text']}" for f in feedback)[:6000], ("untrusted",)
+            fence.short(
+                "\n\n".join(f"[{f['kind']}] {f['text']}" for f in feedback), 6000, keep="end"
+            ),
+            ("untrusted",),
         )
         + "\n</untrusted>"
     )

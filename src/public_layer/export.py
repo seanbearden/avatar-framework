@@ -81,6 +81,9 @@ class LayerConfig(BaseModel):
     harvest_names: list[str] = []
     names_fine: list[str] = []
     term_env: list[str] = []
+    # Those of them without which nothing is published: a secret that goes missing must not
+    # quietly take its private words out of the check.
+    term_env_required: list[str] = []
     allow: list[str] = []
     # Versions of files that are in the public history for good and were looked at: the first 12
     # characters of git's name for the version -> why it may stay (history.py).
@@ -166,6 +169,11 @@ def rewritten_terms(terms: set[str], rewrites: dict[str, str]) -> set[str]:
         if rewrite(t, rewrites) != t
         and re.search(r"[^\W_]{3}", rewrite(t, dict.fromkeys(rewrites, " ")))
     }
+
+
+def missing_terms(cfg: LayerConfig, env: dict[str, str] | None = None) -> list[str]:
+    """The required lists of private words that are empty here."""
+    return [v for v in cfg.term_env_required if not harvest_env([v], env)]
 
 
 def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None) -> Checker:

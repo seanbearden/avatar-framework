@@ -115,8 +115,9 @@ def prepare(
     old, taken = newest(repo.split("/")[1], client)
     version = next_version(day, taken)
     stamp(tree, repo, branch, version)
+    # With the build tools already here (requirements/ci.lock), not ones fetched for the occasion.
     subprocess.run(
-        [sys.executable, "-m", "build", "--outdir", str(dist), str(tree)],
+        [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(dist), str(tree)],
         check=True,
         stdout=subprocess.DEVNULL,
     )

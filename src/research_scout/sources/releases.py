@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from ..details import REPO_URL
+from ..errtext import error_text
 from ..interests import InterestModel
 from ..models import Item
 from .base import BAD_ENTRY, register
@@ -81,7 +82,7 @@ class ReleasesSource:
                     read = [_release(repo, raw) for raw in rows]
                 except httpx.HTTPError as exc:
                     # Down or refusing: the others would fare the same, and tomorrow is soon.
-                    self.warnings["github"] = f"{repo}: {type(exc).__name__}: {exc}"[:200]
+                    self.warnings["github"] = f"{repo}: {error_text(exc, 200)}"[:200]
                     break
                 except BAD_ENTRY as exc:
                     self.notes[repo] = f"unreadable: {type(exc).__name__}"

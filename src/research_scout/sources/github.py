@@ -45,6 +45,7 @@ from itertools import zip_longest
 import httpx
 
 from ..details import readme_start
+from ..errtext import error_text
 from ..interests import GithubPopular, InterestModel
 from ..models import Item
 from .base import BAD_ENTRY, register, skipped_note
@@ -178,7 +179,7 @@ class GithubSource:
                     except (httpx.HTTPError, ValueError) as exc:  # or an answer of no use
                         if found_by == "new":
                             raise
-                        self.warnings[found_by] = f"{type(exc).__name__}: {exc}"[:200]
+                        self.warnings[found_by] = error_text(exc, 200)
                         break
                     for item in read:
                         if found_by == "new" and item.published < since:
@@ -255,7 +256,7 @@ class GithubSource:
                         break
         except (httpx.HTTPError, ValueError) as exc:
             # What was read before the failure is still good; the rest comes tomorrow.
-            self.warnings["popular"] = f"{type(exc).__name__}: {exc}"[:200]
+            self.warnings["popular"] = error_text(exc, 200)
         ranked = [sorted(x.values(), key=lambda i: (-pace(i, since), i.id)) for x in [back, *lists]]
         turns = (i for turn in zip_longest(*ranked) for i in turn if i is not None)
         return list({i.id: i for i in turns}.values())[: popular.per_run]

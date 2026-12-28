@@ -30,6 +30,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..details import REPO_URL, readme_start
+from ..errtext import error_text
 from ..interests import InterestModel
 from ..models import Item
 from ..settings import load_yaml, validated
@@ -152,7 +153,7 @@ class ScoutingSource:
             resp.raise_for_status()
             papers = parse_feed(resp.text)
         except (httpx.HTTPError, ValueError, SyntaxError) as exc:  # asked again next run
-            self.warnings["papers"] = f"{type(exc).__name__}: {exc}"[:200]
+            self.warnings["papers"] = error_text(exc, 200)
             return {}
         return {p.id: p.model_copy(update={"source": NAME}) for p in papers}
 
@@ -170,7 +171,7 @@ class ScoutingSource:
             # The avatar's token also opens its private repositories. Those are not finds.
             read = [] if repo.get("private") else parse_repos({"items": [repo]}, NAME)
         except (httpx.HTTPError, *BAD_ENTRY) as exc:
-            self.warnings["repositories"] = f"{type(exc).__name__}: {exc}"[:200]
+            self.warnings["repositories"] = error_text(exc, 200)
             return None
         if not read:
             return None

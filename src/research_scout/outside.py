@@ -17,8 +17,12 @@ Each run:
 * **Come back** as soon as Google is alive again: the AWS schedule goes off, the lease goes back,
   and what the AWS body found is copied into Google's `lifeboat/` for the full scout to merge.
 
-It never deploys anything. It can turn one existing schedule on or off, start that one task,
-and read and write two buckets.
+* **The restore test** (restore_drill.py). While the avatar is at home on Google, the watcher
+  starts the test when the last one is 30 days old and reads what it left. A test that fails is
+  run once more before the owner hears of it; one that leaves no result is a failure too.
+
+It never deploys anything. It can turn one existing schedule on or off, start that one task and
+the restore test's, and read and write two buckets.
 """
 
 from __future__ import annotations
@@ -37,7 +41,15 @@ REPEAT_PUSH = timedelta(hours=24)
 STATE = "watch/state.json"
 LEASE = "live/body/lease.json"
 
+# The restore test. infra/aws writes DRILL_READY once its task exists: how to start it.
+DRILL_READY = "drill/READY"
+DRILL_RESULTS = "drill/results/"
+DRILL_EVERY = timedelta(days=30)
+DRILL_WAIT = timedelta(hours=3)  # the task is killed after 15 minutes; rounds are six hours apart
+DRILL_RETRY = timedelta(days=7)  # while it keeps failing: once a week, and the owner hears each time
+
 Notify = Callable[[str, str], None]
+StartDrill = Callable[[dict[str, Any]], bool]
 
 
 class Blobs(Protocol):
@@ -87,6 +99,7 @@ def watch(
     notify: Notify | None = None,
     now: datetime | None = None,
     action: str = "check",
+    start_drill: StartDrill | None = None,
 ) -> Outcome:
     now = now or datetime.now(UTC)
     state: dict[str, Any] = json.loads(s3.read(STATE) or b"{}")
@@ -224,6 +237,13 @@ def watch(
             )
             out.state, out.exit_code = "moved_to_aws", 1  # a failed run gets GitHub to email too
 
+    # The restore test, only while the avatar is at home: away, the AWS body restores for real.
+    if current != "aws" and out.state == "ok":
+        try:
+            check_drill(s3, state, now, start_drill, notify, out)
+        except Exception as exc:  # noqa: BLE001 - the test never stops the watcher
+            out.detail["drill"] = f"not checked: {type(exc).__name__}"
+
     # What the AWS body found, into Google's lifeboat once Google can take it.
     if readable and google is not None:
         copied = set(state.get("copied", []))
@@ -235,6 +255,142 @@ def watch(
         state["copied"] = sorted(copied)
     save()
     return out
+
+
+# ---- the restore test ------------------------------------------------------------------------
+
+
+def _drill_time(key: str) -> datetime:
+    stamp = key.rsplit("/", 1)[-1].removesuffix(".json")
+    return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+
+
+def check_drill(
+    s3: Blobs,
+    state: dict[str, Any],
+    now: datetime,
+    start: StartDrill | None,
+    notify: Notify | None,
+    out: Outcome,
+) -> None:
+    """Start the restore test when one is due, and tell the owner when one has failed.
+
+    `state["drill"]` holds `started` (when a test was last started), `retry` (that start followed
+    a failure) and `told` (the failure the owner was last told of). A passing test says nothing, unless
+    it follows a failure he was told of."""
+    if DRILL_READY not in s3.list(DRILL_READY):
+        out.detail["drill"] = "not set up"
+        return
+    spec: dict[str, Any] = json.loads(s3.read(DRILL_READY) or b"{}")
+    d: dict[str, Any] = state.setdefault("drill", {})
+    keys = [k for k in s3.list(DRILL_RESULTS) if k.endswith(".json")]
+    at = _drill_time(keys[-1]) if keys else None
+    started = _iso(d["started"]) if d.get("started") else None
+
+    def begin(why: str, *, retry: bool) -> None:
+        if start is None:
+            return
+        ok = start(spec)
+        d.update(started=now.isoformat(), retry=retry, start_ok=ok)
+        out.actions.append(f"restore test {'started' if ok else 'could not be started'}: {why}")
+
+    def tell(event: str, text: str) -> None:
+        if d.get("told") == event:
+            return
+        out.exit_code = 1  # a failed run gets GitHub to email too
+        out.actions.append("restore test failed: told")
+        try:
+            if notify is not None:
+                notify("Avatar: the restore test failed", text[:900])
+        except Exception as exc:  # noqa: BLE001 - told again on the next round
+            out.detail["push_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            return
+        d["told"] = event
+
+    rest = (
+        " The live memory at Google was not touched. Until this passes, the copy at Amazon may "
+        "not be usable if Google is lost."
+    )
+    # A test that was started and has left nothing.
+    if started is not None and (at is None or at < started):
+        if now - started < DRILL_WAIT:
+            out.detail["drill"] = "running"
+            return
+        how = "was started and left no result" if d.get("start_ok") else "could not be started"
+        out.detail["drill"] = "no result"
+        tell(
+            f"silent:{d['started']}",
+            f"The test that rebuilds the avatar's memory from its copy at Amazon {how}." + rest,
+        )
+        if now - started >= DRILL_RETRY:
+            begin("weekly, while it fails", retry=True)
+        return
+    if at is None or not keys:
+        out.detail["drill"] = "never run"
+        begin("the first one", retry=False)
+        return
+    try:
+        last: dict[str, Any] = json.loads(s3.read(keys[-1]) or b"{}")
+    except ValueError:
+        last = {"ok": False, "problems": ["its result cannot be read"]}
+    age = now - at
+    out.detail["drill"] = {
+        "ok": bool(last.get("ok")),
+        "days_ago": round(age.total_seconds() / 86400, 1),
+    }
+    if last.get("ok"):
+        if d.pop("told", None) and notify is not None:
+            try:
+                notify(
+                    "Avatar: the restore test passes again",
+                    "The avatar's memory was rebuilt from its copy at Amazon and checked.",
+                )
+            except Exception as exc:  # noqa: BLE001
+                out.detail["push_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        d["retry"] = False
+        if age >= DRILL_EVERY:
+            begin("a month since the last", retry=False)
+        return
+    event = keys[-1].rsplit("/", 1)[-1]
+    if d.get("told") == event:
+        if age >= DRILL_RETRY:
+            begin("weekly, while it fails", retry=True)
+        return
+    if start is not None and not d.get("retry"):
+        begin("once more after a failure", retry=True)  # the owner hears only if this one fails too
+        return
+    why = "; ".join(str(p) for p in last.get("problems") or []) or "no reason was recorded"
+    tell(
+        event,
+        "The test that rebuilds the avatar's memory from its copy at Amazon failed, and failed "
+        f"again when it was run once more: {why}." + rest,
+    )
+
+
+def run_drill_task(spec: dict[str, Any], region: str, ecs: Any = None) -> bool:
+    """Start the restore test's task, as infra/aws described it in DRILL_READY."""
+    try:
+        if ecs is None:
+            import boto3
+
+            ecs = boto3.client("ecs", region_name=region)
+        r = ecs.run_task(
+            cluster=spec["cluster"],
+            taskDefinition=spec["task_definition"],
+            launchType="FARGATE",
+            count=1,
+            networkConfiguration={
+                "awsvpcConfiguration": {
+                    "subnets": spec["subnets"],
+                    "securityGroups": spec.get("security_groups", []),
+                    "assignPublicIp": "ENABLED",
+                }
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - the next round says it left no result
+        print(f"restore test not started: {type(exc).__name__}")
+        return False
+    return bool(r.get("tasks"))
 
 
 # ---- the real clients ------------------------------------------------------------------------

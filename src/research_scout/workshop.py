@@ -54,6 +54,8 @@ CLAIMED = re.compile(
     r"\b(?:opened|submitted|raised|created) (?:a )?(?:pr|pull request)\b",
     re.IGNORECASE,
 )
+_BRANCH = re.compile(r"fix-issue-(\d+)-\d{12}")  # as open_pull_request names them
+LOOK_BACK_DAYS = 14  # for a pull request that no run wrote down
 HUMAN_BOX = re.compile(
     r"^(\s*[-*]\s*)\[[xX]\](.*\b(?:i have|i've|i read|manually|personally|signed|agree|cla|dco|human)\b.*)$",
     re.IGNORECASE | re.MULTILINE,
@@ -408,6 +410,107 @@ def commit_message(fix: Fix, issue: Issue, trailer: str, model_id: str, login: s
 Notify = Callable[[str, str], None]
 
 
+def _keep_pr(
+    lib: Library,
+    *,
+    issue: Issue,
+    url: str,
+    attempt_id: str,
+    opened: datetime,
+    title: str,
+    fork: str,
+    branch: str,
+) -> None:
+    at = utc_iso(opened)
+    lib.db.execute(
+        """INSERT INTO workshop_prs (url, repo, number, attempt_id, opened_at, state, state_at,
+           checked_at, title, fork, branch, base_sha, issue_number, feedback_seen)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            url,
+            issue.repo,
+            int(url.rstrip("/").rsplit("/", 1)[1]),
+            attempt_id,
+            at,
+            "open",
+            at,
+            at,
+            title,
+            fork,
+            branch,
+            issue.base_sha,
+            issue.number,
+            at,
+        ),
+    )
+    lib.db.commit()
+
+
+def take_in_prs(
+    lib: Library, gh: Any, now: datetime, cfg: WorkshopConfig, notify: Notify | None
+) -> list[str]:
+    """Write down its pull requests that no run did: GitHub's answer was lost, or the job was
+    stopped before it could save. Until then they count toward no limit, and a maintainer who
+    reviews one gets no answer."""
+    since = (now - timedelta(days=LOOK_BACK_DAYS)).date().isoformat()
+    ours = " ".join(f"-user:{owner}" for owner in sorted(OWNER_OWNERS))
+    known = {r["url"] for r in lib.db.execute("SELECT url FROM workshop_prs")}
+    found: list[str] = []
+    try:
+        for it in gh.search_issues(f"is:pr author:{cfg.login} created:>={since} {ours}"):
+            url = it["html_url"]
+            if url in known:
+                continue
+            repo = it["repository_url"].split("/repos/", 1)[1]
+            pr = gh.pull(repo, it["number"])
+            branch, fork = pr["head"]["ref"], pr["head"]["repo"]
+            made = _BRANCH.fullmatch(branch)
+            if made is None or fork is None:
+                continue  # another lane's (bug_reports.py), or its fork is gone
+            number = int(made.group(1))
+            issue = Issue(
+                repo=repo,
+                number=number,
+                title="",
+                body="",
+                url=f"https://github.com/{repo}/issues/{number}",
+                clone_url=f"https://github.com/{repo}",
+                base_sha=pr["base"]["sha"],
+            )
+            opened = datetime.fromisoformat(it["created_at"].replace("Z", "+00:00"))
+            row = lib.db.execute(
+                "SELECT id FROM workshop_attempts WHERE repo = ? AND issue_number = ? "
+                "AND status = 'push_failed'",
+                (repo, number),
+            ).fetchone()
+            if row:
+                aid = str(row["id"])
+                lib.db.execute(
+                    "UPDATE workshop_attempts SET status = 'opened', pr_url = ? WHERE id = ?",
+                    (url, aid),
+                )
+            else:
+                aid = record_attempt(
+                    lib, issue=issue, topic="found", fix=Fix("opened"), now=opened, pr_url=url
+                )
+            _keep_pr(
+                lib,
+                issue=issue,
+                url=url,
+                attempt_id=aid,
+                opened=opened,
+                title=it["title"],
+                fork=fork["full_name"],
+                branch=branch,
+            )
+            found.append(url)
+            if notify:
+                notify("Workshop: PR opened", f"{it['title']}\n{url}")
+    except Exception:  # noqa: BLE001 - looked for again on the next run
+        return found
+    return found
+
+
 def refresh_prs(
     lib: Library, gh: Any, now: datetime, cfg: WorkshopConfig, notify: Notify | None
 ) -> dict[str, int]:
@@ -475,6 +578,7 @@ def run_workshop(
         return {"enabled": False}
     result["token"] = gh.check_token()
     _warn_expiry(lib, str(result["token"].get("expires", "never")), now, notify)
+    result["found"] = take_in_prs(lib, gh, now, cfg, notify)
     result["refreshed"] = refresh_prs(lib, gh, now, cfg, notify)
 
     streak = closed_in_a_row(lib)
@@ -659,29 +763,16 @@ def attempt(
     aid = record_attempt(
         lib, issue=issue, topic=cand.topic, fix=fix, now=now, status="opened", pr_url=url
     )
-    number = int(url.rstrip("/").rsplit("/", 1)[1])
-    lib.db.execute(
-        """INSERT INTO workshop_prs (url, repo, number, attempt_id, opened_at, state, state_at,
-           checked_at, title, fork, branch, base_sha, issue_number, feedback_seen)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (
-            url,
-            cand.repo,
-            number,
-            aid,
-            utc_iso(now),
-            "open",
-            utc_iso(now),
-            utc_iso(now),
-            fix.title,
-            fork,
-            head,
-            sha,
-            cand.number,
-            utc_iso(now),
-        ),
+    _keep_pr(
+        lib,
+        issue=issue,
+        url=url,
+        attempt_id=aid,
+        opened=now,
+        title=fix.title,
+        fork=fork,
+        branch=head,
     )
-    lib.db.commit()
     return {"issue": cand.url, "status": "opened", "usd": fix.usd, "url": url, "title": fix.title}
 
 

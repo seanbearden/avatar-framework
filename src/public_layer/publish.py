@@ -27,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-from public_layer.export import LayerConfig, Report
+from public_layer.export import LayerConfig, Report, missing_terms
 from public_layer.leakcheck import Checker
 
 API = "https://api.github.com"
@@ -123,6 +123,8 @@ def publish(
         return "off: publish is false in config/public_layer.yaml"
     if report.blocked:
         return "refused: the build report is blocked"
+    if gone := missing_terms(cfg):
+        return f"refused: no private words in {', '.join(gone)} (term_env_required)"
     if dest.repo.lower() == source_repo.lower():
         return "refused: the destination is the private source repository"
     if checker.scan_tree(tree):

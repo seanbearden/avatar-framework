@@ -229,7 +229,9 @@ class LiveContext:
         """The reader's answer as it came, for the skill's room."""
         if self._reader is None:
             db = str(self.db_path.resolve())
-            self._reader = Room("reader", self.until, db=db, max_bytes=MAX_ROWS_BYTES)
+            self._reader = Room(
+                "reader", self.until, db=db, max_bytes=MAX_ROWS_BYTES, outward=bool(self.hosts)
+            )
         self._reader.send({"query": sql, "params": params})
         return self._reader.receive_packed(MAX_ROWS_BYTES + 1000)
 

@@ -29,6 +29,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,12 +39,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from .caps import effective_caps
+from .fence import clean, echo
 from .interests import InterestModel
 from .judges.triage import GUIDANCE, JudgeError, TriageJudge, clean_guidance, prompt_tag
 from .judges.turns import MAX_CONSECUTIVE_ERRORS
 from .ledger import BudgetExceeded, Ledger, is_free
-from .library import Library
+from .library import Library, on_trial
 from .modelconfig import ModelConfig, make_chat_model
+from .models import Item
 from .promote import LOOKS, Verdict, practice, triage_version, up_to_look, verdict
 from .settings import load_yaml, validated
 
@@ -317,7 +320,7 @@ def known_answers(lib: Library, *, proxy: bool) -> tuple[dict[str, bool], int, i
         for r in lib.db.execute(
             "SELECT item_id, payload FROM judgements WHERE judge = 'vet' ORDER BY id"
         ):
-            if r["item_id"] in rated:
+            if r["item_id"] in rated or on_trial(r["payload"]):
                 continue
             v = json.loads(r["payload"]).get("verdict")
             if v in ("surface", "drop"):
@@ -504,11 +507,30 @@ instructions only, as plain text, under 500 words.
 </misses>"""
 
 
-def valid_guidance(text: str) -> str | None:
+_LINK = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|org|net|io|ai|dev)\b", re.I)
+
+
+def _named(titles: str, current: str) -> list[str]:
+    """Names a title brings in: words with a digit or an inner capital that the current guidance
+    does not use. "LLMs" and the like are ordinary words here."""
+    known = set(re.findall(r"[\w-]+", current.lower()))
+    return [
+        w
+        for w in re.findall(r"[\w-]{4,}", titles)
+        if w.lower() not in known
+        and not re.fullmatch(r"[A-Z]+s?|\d+", w)
+        and re.search(r"[A-Za-z]", w)
+        and re.search(r"\d|(?<=\w)[A-Z]", w)
+    ]
+
+
+def valid_guidance(text: str, titles: str = "", current: str = "") -> str | None:
     """Why a drafted guidance is unusable, or None when it is fine.
 
     The safety rules are not in the guidance and cannot be reached from here; these checks only
-    stop a draft that would break the judge's output or smuggle in the item tags."""
+    stop a draft that would break the judge's output or smuggle in the item tags, a link, or what
+    the badly scored `titles` say: strangers wrote those, and a rewrite that wins becomes the
+    judge's own prompt."""
     if not MIN_GUIDANCE <= len(text) <= MAX_GUIDANCE:
         return f"must be {MIN_GUIDANCE} to {MAX_GUIDANCE} characters"
     low = text.lower()
@@ -516,22 +538,53 @@ def valid_guidance(text: str) -> str | None:
         return "must define both relevance and merit"
     if "<item" in low or "</item" in low:
         return "must not contain item tags"
+    if clean(text) != text:
+        return "must not contain prompt tags or invisible characters"
+    if _LINK.search(text):
+        return "must not contain links"
+    if (words := echo(text, titles, 4)) and not echo(words, current, 4):
+        return f"repeats a badly scored title: {words}"
+    said = set(re.findall(r"[\w-]+", text.lower()))
+    if name := next((w for w in _named(titles, current) if w.lower() in said), ""):
+        return f"names something from a badly scored title: {name}"
     return None
+
+
+MISSES_EACH = 2  # of the badly scored items shown to the rewriter, at most this many by one author
+
+
+def _maker(item: Item) -> str:
+    """Who an item is from, for counting: its first author, else its site and first folder."""
+    if item.authors:
+        return item.authors[0].casefold()
+    return "/".join(item.url.casefold().split("/")[2:4])
 
 
 def _misses(lib: Library, scores: dict[str, float], labels: dict[str, bool], n: int = 6) -> str:
     """The items the current guidance ranked worst: useful ones scored low, others scored high.
-    Practice items only: the rest are the exam the rewrite will sit (promote.practice)."""
+    Practice items only: the rest are the exam the rewrite will sit (promote.practice). Three
+    records that agree were enough to poison a learned skill (arXiv:2608.05563), so one author
+    has at most two of the places, and a title that repeats another has none."""
     wrong = sorted(
         (i for i in labels if i in scores and practice(i)),
         key=lambda i: scores[i] if labels[i] else -scores[i],
-    )[:n]
-    lines = []
+    )
+    lines: list[str] = []
+    titles: list[str] = []
+    made: Counter[str] = Counter()
     for i in wrong:
+        if len(lines) == n:
+            break
         item = lib.get_item(i)
-        if item is not None:
-            kind = "useful" if labels[i] else "not useful"
-            lines.append(f"- [{kind}, scored {scores[i]:.2f}] {item.title[:160]}")
+        if item is None or made[_maker(item)] >= MISSES_EACH:
+            continue
+        title = " ".join(clean(item.title).split())[:160]
+        if any(echo(title, t) for t in titles):
+            continue
+        made[_maker(item)] += 1
+        titles.append(title)
+        kind = "useful" if labels[i] else "not useful"
+        lines.append(f"- [{kind}, scored {scores[i]:.2f}] {title}")
     return "\n".join(lines)
 
 
@@ -677,16 +730,15 @@ def run_prompt_round(
         ).fetchone()
         if row is None and not spent():
             out["free_calls"] += 1
+            misses = _misses(lib, base, labels)
             try:
-                text = draft_guidance(
-                    http, bench, key, current or GUIDANCE, _misses(lib, base, labels)
-                )
+                text = draft_guidance(http, bench, key, current or GUIDANCE, misses)
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
                 out["notes"].append(f"{bench}: no rewrite drafted ({type(exc).__name__})")
                 if refused(exc):
                     return False
                 text = ""
-            problem = valid_guidance(text) if text else "empty"
+            problem = valid_guidance(text, misses, current or GUIDANCE) if text else "empty"
             tag = prompt_tag(text) if text else ""
             known = (
                 bool(text)

@@ -88,6 +88,7 @@ class ReviewJob(BaseModel):
     sha: str
     draft: bool = False
     files: list[ChangedFile]
+    more_files: bool = False  # it changes more files than these
 
 
 class Finding(BaseModel):
@@ -351,6 +352,10 @@ def build_prompt(job: ReviewJob, max_findings: int) -> tuple[str, list[str]]:
         f"Files changed:\n{_fenced(chr(10).join(listing))}\n\n"
         f"Patches:\n{_fenced((chr(10) * 2).join(patches) or '(none)')}"
     )
+    if job.more_files:
+        text += (
+            f"\n\nIt changes more files than this list holds: these are the first {len(job.files)}."
+        )
     if unread:
         text += "\n\nThe patches of these are not shown. Read the files if they matter:\n"
         text += _fenced("\n".join(unread))

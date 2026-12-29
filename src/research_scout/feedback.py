@@ -142,8 +142,12 @@ def collect(lib: Library, inbox: Inbox, *, key: str = "") -> dict[str, Any]:
     which is how the owner changes his mind.
     """
     msgs = inbox.poll(lib.get_cursor(CURSOR))
+    # Also a push whose answer never came, or whose run died: a tap on it shows that it arrived.
     sent = {
-        r["item_id"] for r in lib.db.execute("SELECT item_id FROM deliveries WHERE event = 'sent'")
+        r["item_id"]
+        for r in lib.db.execute(
+            "SELECT item_id FROM deliveries WHERE event IN ('claimed', 'sent', 'unknown')"
+        )
     }
     out: dict[str, Any] = {"read": len(msgs), "rated": [], "rejected": {}}
 

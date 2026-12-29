@@ -40,6 +40,14 @@ VERTEX_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
     "vertex/gemini-2.5-flash": (0.30, 2.50),
 }
 
+# Other labs' models through Arena's gateway, for kaggle_ideas.py. Arena charges what the maker
+# charges, by its own word, and its list of models carries no price (gateway.py). So these are the
+# highest list prices seen for each on OpenRouter on 2026-12-28, not Arena's own figures.
+ARENA_PRICES_PER_MTOK: dict[str, tuple[float, float]] = {
+    "arena/gpt-6.2-sol": (2.00, 10.00),
+    "arena/deepseek-v4p1-flash-1214": (0.21, 1.10),
+}
+
 
 class BudgetExceeded(RuntimeError):
     pass
@@ -67,7 +75,7 @@ def is_free(model: str) -> bool:
 
 
 # Prices read from a provider's own list and checked before being trusted (gateway.py). They
-# live in the library; a Ledger loads them when it is made. A model in neither table has no
+# live in the library; a Ledger loads them when it is made. A model in no table has no
 # price, and a call that cannot be priced is never authorised.
 LEARNED: dict[str, tuple[float, float]] = {}
 
@@ -86,6 +94,8 @@ def list_price(model: str) -> tuple[float, float]:
         return PRICES_PER_MTOK[model]
     if model in VERTEX_PRICES_PER_MTOK:
         return VERTEX_PRICES_PER_MTOK[model]
+    if model in ARENA_PRICES_PER_MTOK:
+        return ARENA_PRICES_PER_MTOK[model]
     if model in LEARNED:
         return LEARNED[model]
     raise KeyError(f"no price for {model}; it is neither pinned nor learned from a provider")

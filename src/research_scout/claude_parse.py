@@ -7,6 +7,7 @@ who asks inside `Ledger.paid`, so that an answer of no use is charged too.
 
 from __future__ import annotations
 
+import base64
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -46,17 +47,27 @@ def ask_parsed(
     schema: type[T],
     what: str,
     effort: str = "",
+    jpeg: bytes = b"",
 ) -> tuple[T, int, int]:
     """(the answer, tokens in, tokens out). Raises Unusable, naming `what` was asked for, when
     the model declined, was cut off or gave nothing that fits `schema`. `effort` bounds how long
-    it thinks, which counts towards `max_tokens`; "" leaves the model's own default."""
+    it thinks, which counts towards `max_tokens`; "" leaves the model's own default. `jpeg` is a
+    picture that goes before the prompt; whoever sends one reserves and charges its tokens."""
+    content: Any = prompt
+    if jpeg:
+        source = {
+            "type": "base64",
+            "media_type": "image/jpeg",
+            "data": base64.b64encode(jpeg).decode(),
+        }
+        content = [{"type": "image", "source": source}, {"type": "text", "text": prompt}]
     more: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
     try:
         resp = client.messages.parse(
             model=model,
             max_tokens=max_tokens,
             system=system,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "user", "content": content}],
             output_format=schema,
             **more,
         )

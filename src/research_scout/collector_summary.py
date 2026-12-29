@@ -120,6 +120,8 @@ def files_of(pr: Mapping[str, Any]) -> list[tuple[str, str]]:
             out.append((item, ""))
         elif isinstance(item, Mapping):
             out.append((_path_of(item), str(item.get("patch") or "")))
+            if item.get("previous_filename"):
+                out.append((_path_of({"filename": item["previous_filename"]}), ""))
     return out
 
 

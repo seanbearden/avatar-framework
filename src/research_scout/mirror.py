@@ -411,9 +411,9 @@ def _timestamp(value: Any) -> str | None:
         return None
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%d %H:%M:%S.%f UTC")
 
 
@@ -438,7 +438,7 @@ def mirror(library_path: Path, loader: Loader, dataset: str) -> dict[str, Any]:
     """Copy the saved library into BigQuery. Returns rows per table and any errors; one
     table failing does not stop the others."""
     out: dict[str, Any] = {"rows": {}, "errors": {}}
-    db = sqlite3.connect(f"file:{library_path}?mode=ro", uri=True)
+    db = sqlite3.connect(f"{library_path.absolute().as_uri()}?mode=ro", uri=True)
     try:
         for table, schema in TABLES.items():
             try:

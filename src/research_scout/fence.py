@@ -41,10 +41,10 @@ INVISIBLE = re.compile(
 # These two are as unseen, but an ordinary emoji carries one, so they do not count as hiding.
 _EMOJI_STYLE = re.compile("[\ufe0e\ufe0f]")
 # A message of the avatar's own that signs someone in or holds a key: /speaker link, and the links
-# of /video, /face, /contacts, /linkedin, /car, Schwab's sign-in and Gmail's forwarding question.
+# of /video, /face, /ipad, /contacts, /linkedin, /car, Schwab's sign-in and Gmail's forwarding question.
 _KEY = re.compile(
     r"\bclient secret\b"
-    r"|https?://\S*?(?:/v/[\w-]{16}|/face/pair/|/contacts#|#k=|/authoriz(?:e|ation)\?|/mail/vf-"
+    r"|https?://\S*?(?:/v/[\w-]{16}|/(?:face|pad)/pair/|/contacts#|#k=|/authoriz(?:e|ation)\?|/mail/vf-"
     r"|/sponsors/[0-9a-f]{32}|/(?:net|display)/setup/[0-9a-f]{32}"
     r"|[?&](?:state|sig|token)=)",
     re.I,

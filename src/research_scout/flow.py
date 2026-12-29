@@ -170,15 +170,21 @@ def report_of(result: dict[str, Any], now: datetime) -> dict[str, Any]:
     return out
 
 
-def _runs(account: str) -> list[tuple[datetime, dict[str, Any]]]:
+def _runs(
+    account: str, extra: dict[str, Any] | None = None
+) -> list[tuple[datetime, dict[str, Any]]]:
     """The runs in an account, oldest first, each with its time. Anything that is not a run
     with a time is left out, so a damaged account reads as a shorter one."""
     try:
         runs = json.loads(account) if account.strip() else []
     except ValueError:
-        return []
+        runs = []
+    if not isinstance(runs, list):
+        runs = []
+    if extra is not None:
+        runs.append(extra)
     out = []
-    for r in runs if isinstance(runs, list) else []:
+    for r in runs:
         at = parse_ts(r.get("ts")) if isinstance(r, dict) else None
         if at is not None:
             out.append((at, r))
@@ -187,7 +193,7 @@ def _runs(account: str) -> list[tuple[datetime, dict[str, Any]]]:
 
 def add_report(account: str, report: dict[str, Any]) -> str:
     """The account with one more run, as JSON. Only the last MAX_REPORTS runs are kept."""
-    return json.dumps([*(r for _, r in _runs(account)), report][-MAX_REPORTS:], sort_keys=True)
+    return json.dumps([r for _, r in _runs(account, report)[-MAX_REPORTS:]], sort_keys=True)
 
 
 def reports(lib: Library, since: datetime | None = None) -> list[tuple[datetime, dict[str, Any]]]:
@@ -266,7 +272,7 @@ def lines(lib: Library, now: datetime) -> list[str]:
         "- " + count_line("Last 7 days", counts(lib, now - WEEK, now)),
     ]
     if day.sent == 0:
-        why = cause([r for _, r in reports(lib, now - DAY)])
+        why = cause([r for at, r in reports(lib, now - DAY) if at <= now])
         out.append("- Nothing was sent to you in the last day" + (f": {why}." if why else "."))
     # How its own forecasts of his ratings have done against the base rate (tailwag.py).
     if forecasts := forecast_line(lib):
@@ -426,7 +432,7 @@ def silence(lib: Library, now: datetime, *, expected: bool | None = None) -> Sil
     if _notebook_silent(lib, now, posts[0]):
         out.flags.append("Nothing was posted on Bluesky for three days.")
 
-    account = reports(lib)
+    account = [(at, r) for at, r in reports(lib) if at <= now]
     recent = [(at, r) for at, r in account if at >= now - DAY]
     if recent:
         out.lines.append(f"- The delivery job reported {len(recent)} run(s) in the last day:")

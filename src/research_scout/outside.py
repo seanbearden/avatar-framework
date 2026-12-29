@@ -9,8 +9,8 @@ Each run:
   STOP in Google's control bucket when Google can be read: the AWS body is switched off and
   nothing moves. The last STOP reading from Google is kept, as `control/GCP_STOP` when set.
 * **Is Google alive?** Its heartbeat, when Google can be read, and the newest encrypted copy of the
-  library in the AWS bucket, which the scout writes there after every saved run. Either one under
-  36 hours old: alive.
+  library in the AWS bucket, which the scout writes there after every saved run. Either one at
+  most 36 hours old: alive.
 * **Move** only when both are over 60 hours old (Google's own ladder has had a day to retry and
   change region), a copy exists to restore from, and Google was read within 30 days and said
   STOP was not set. Without that reading it will not move: it cannot tell "down" from "stopped".
@@ -18,8 +18,8 @@ Each run:
   and what the AWS body found is copied into Google's `lifeboat/` for the full scout to merge.
 
 * **The restore test** (restore_drill.py). While the avatar is at home on Google, the watcher
-  starts the test when the last one is 30 days old and reads what it left. A test that fails is
-  run once more before the owner hears of it; one that leaves no result is a failure too.
+  starts the test when the last one is 30 days old and reads what it left. A reported failure is
+  tried once more before the owner hears of it. No result after three hours is reported immediately.
 
 It never deploys anything. It can turn one existing schedule on or off, start that one task and
 the restore test's, and read and write two buckets.
@@ -261,7 +261,10 @@ def watch(
             copied = set(state.get("copied", []))
             for key in s3.list("live/export/"):
                 if key.endswith(".jsonl") and key not in copied:
-                    google.put_lifeboat(key.rsplit("/", 1)[-1], s3.read(key) or b"")
+                    data = s3.read(key)
+                    if data is None:
+                        raise FileNotFoundError(key)
+                    google.put_lifeboat(key.rsplit("/", 1)[-1], data)
                     copied.add(key)
                     state["copied"] = sorted(copied)
                     out.actions.append(f"copied {key} to Google")
@@ -325,7 +328,8 @@ def check_drill(
         "not be usable if Google is lost."
     )
     # A test that was started and has left nothing.
-    if started is not None and (at is None or at < started):
+    # Result filenames have only whole seconds; the watcher's start has microseconds.
+    if started is not None and (at is None or at < started.replace(microsecond=0)):
         if now - started < DRILL_WAIT:
             out.detail["drill"] = "running"
             return
@@ -352,7 +356,7 @@ def check_drill(
         "days_ago": round(age.total_seconds() / 86400, 1),
     }
     if last.get("ok"):
-        if d.pop("told", None) and notify is not None:
+        if d.get("told") and notify is not None:
             try:
                 notify(
                     "Avatar: the restore test passes again",
@@ -360,6 +364,8 @@ def check_drill(
                 )
             except Exception as exc:  # noqa: BLE001
                 out.detail["push_error"] = f"{type(exc).__name__}: {exc}"[:200]
+            else:
+                del d["told"]
         d["retry"] = False
         if age >= DRILL_EVERY:
             begin("a month since the last", retry=False)
@@ -454,7 +460,9 @@ class AwsSchedule:
             )
         except Exception:  # noqa: BLE001
             return False
-        return bool(r.get("tasks"))
+        if not r.get("tasks"):
+            raise RuntimeError("ECS started no task for the AWS body")
+        return True
 
 
 class GoogleBuckets:

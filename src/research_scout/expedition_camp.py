@@ -12,6 +12,7 @@ own total (expedition.py) keeps room for that.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Protocol
@@ -27,6 +28,15 @@ class Look:
 
     state: Literal["working", "resting", "ended"]
     usd: float | None
+
+
+@dataclass(frozen=True)
+class Ending:
+    """Why a session rests, in the platform's own terms: "end_turn", "budget_reached", "refusal",
+    "retries_exhausted" and so on. "" when it does not say."""
+
+    reason: str = ""
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -50,10 +60,17 @@ class Camp(Protocol):
     def halt(self) -> int: ...
     def look(self, session: str) -> Look: ...
     def interrupt(self, session: str) -> None: ...
+    def ending(self, session: str) -> Ending: ...
+    def tell(self, session: str, text: str) -> None: ...
+    def opened(self, session: str) -> list[str]: ...
     def last_words(self, session: str) -> str: ...
     def read(self, store: str) -> dict[str, str]: ...
     def write(self, store: str, path: str, text: str) -> None: ...
 
+
+_URL = r"https?://[^\s\"'<>|;)\\]+"
+# What fetches in a shell. An address it only writes down is not one it opened.
+_FETCHED = re.compile(rf"\b(?:curl|wget|git\s+clone|pip3?\s+install)\b[^\n;|&]*?({_URL})")
 
 READING = ("read", "glob", "grep", "web_fetch", "web_search")
 
@@ -179,6 +196,50 @@ class ManagedCamp:
 
     def interrupt(self, session: str) -> None:
         self.c.sessions.events.send(session, events=[{"type": "user.interrupt"}])
+
+    def ending(self, session: str) -> Ending:
+        """The reason of its latest rest, with the category of a refusal or the last error."""
+        events = self.c.sessions.events
+        idle = next(
+            iter(events.list(session, order="desc", limit=1, types=["session.status_idle"])), None
+        )
+        reason = str(getattr(getattr(idle, "stop_reason", None), "type", "") or "")
+        detail = ""
+        if reason == "refusal":
+            detail = str(getattr(getattr(idle, "stop_details", None), "category", "") or "")
+        elif reason == "retries_exhausted":
+            for e in events.list(session, order="desc", limit=1, types=["session.error"]):
+                error = getattr(e, "error", None)
+                kind = getattr(error, "type", "")
+                detail = f"{kind}: {getattr(error, 'message', '')}"[:300]
+                break
+        return Ending(reason, detail)
+
+    def tell(self, session: str, text: str) -> None:
+        self.c.sessions.events.send(
+            session, events=[{"type": "user.message", "content": [{"type": "text", "text": text}]}]
+        )
+
+    def opened(self, session: str) -> list[str]:
+        """The addresses it opened itself: with the fetch tool, or with a download in the shell.
+        Those of the Reader count too."""
+        found: dict[str, None] = {}
+
+        def look(events: Any) -> None:
+            for e in events:
+                if e.type != "agent.tool_use":
+                    continue
+                if e.name == "web_fetch":
+                    found[str(e.input.get("url") or "")] = None
+                elif e.name == "bash":
+                    for url in _FETCHED.findall(str(e.input.get("command") or "")):
+                        found[url] = None
+
+        look(self.c.sessions.events.list(session, types=["agent.tool_use"]))
+        for t in self.c.sessions.threads.list(session):
+            if getattr(t, "parent_thread_id", None):
+                look(self.c.sessions.threads.events.list(t.id, session_id=session))
+        return [u for u in found if u]
 
     def last_words(self, session: str) -> str:
         """The last thing it said, for a part that ended without a report."""

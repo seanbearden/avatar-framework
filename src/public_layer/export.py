@@ -16,7 +16,9 @@ import os
 import re
 import shutil
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -135,11 +137,18 @@ class Report:
         return "\n".join(lines)
 
 
+@lru_cache(maxsize=512)
+def _glob(pattern: str) -> re.Pattern[str]:
+    # Only the full pattern ends at the end of the path, not each translated piece.
+    parts = (
+        fnmatch.translate(p).removesuffix(r"\Z").removesuffix(r"\z") for p in pattern.split("**/")
+    )
+    return re.compile(r"(?s:.*/)?".join(parts))
+
+
 def _match(rel: str, globs: list[str]) -> bool:
     """fnmatch globs where `**/` may also match nothing (so `src/**/*.py` takes `src/a.py`)."""
-    return any(
-        fnmatch.fnmatchcase(rel, g) or fnmatch.fnmatchcase(rel, g.replace("**/", "")) for g in globs
-    )
+    return any(_glob(g).fullmatch(rel) for g in globs)
 
 
 def candidates(root: Path, cfg: LayerConfig) -> list[str]:
@@ -171,12 +180,32 @@ def rewritten_terms(terms: set[str], rewrites: dict[str, str]) -> set[str]:
     }
 
 
+def terms_beside_a_name(
+    terms: set[str], rewrites: dict[str, str], fine: Iterable[str] = ()
+) -> set[str]:
+    """The private terms that say more than a name. These are also looked for in a file as it is
+    written here: after the rewrites, one in another case, broken over lines between two names,
+    or with only a short word beside a name is no longer found. A word matching `fine` says
+    nothing about anyone."""
+    names = "|".join(map(re.escape, sorted(rewrites, key=len, reverse=True))) or r"(?!)"
+    skip = [re.compile(rx) for rx in fine]
+    return {
+        t
+        for t in terms
+        if any(
+            len(w) >= 2 and not any(rx.fullmatch(w) for rx in skip)
+            for w in re.findall(r"[^\W_]+", re.sub(names, " ", t, flags=re.IGNORECASE))
+        )
+    }
+
+
 def missing_terms(cfg: LayerConfig, env: dict[str, str] | None = None) -> list[str]:
     """The required lists of private words that are empty here."""
     return [v for v in cfg.term_env_required if not harvest_env([v], env)]
 
 
-def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None) -> Checker:
+def private_terms(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None) -> set[str]:
+    """The terms read from the private config files and the environment."""
     sources = sorted(
         {
             p
@@ -188,11 +217,20 @@ def checker_for(root: Path, cfg: LayerConfig, env: dict[str, str] | None = None)
         }
     )
     named = sorted({p for g in cfg.harvest_names for p in root.glob(g) if p.is_file()})
-    private = (
+    return (
         harvest_config(sources)
         | harvest_names(named, cfg.names_fine)
         | harvest_env(cfg.term_env, env)
     )
+
+
+def checker_for(
+    root: Path,
+    cfg: LayerConfig,
+    env: dict[str, str] | None = None,
+    private: set[str] | None = None,
+) -> Checker:
+    private = private_terms(root, cfg, env) if private is None else private
     terms = set(cfg.terms) | private | rewritten_terms(private, cfg.rewrites)
     mode = gitleaks_mode(cfg, env)
     return Checker(terms, allow=cfg.allow, second=lambda tree: gitleaks.scan(tree, mode))
@@ -212,6 +250,9 @@ def gitleaks_mode(cfg: LayerConfig, env: dict[str, str] | None = None) -> gitlea
 
 
 def _module_of(rel: str) -> str | None:
+    # Tests import the modules beside them by their bare name.
+    if rel.startswith("tests/") and rel.endswith(".py") and rel.count("/") == 1:
+        return rel[len("tests/") : -len(".py")]
     if not rel.startswith("src/") or not rel.endswith(".py"):
         return None
     parts = rel[len("src/") : -len(".py")].split("/")
@@ -227,7 +268,7 @@ def _imports(rel: str, text: str, packages: set[str]) -> set[str]:
     except SyntaxError:
         return set()
     here = _module_of(rel) or ""
-    pkg = here if rel.endswith("__init__.py") else here.rpartition(".")[0]
+    pkg = here if rel.endswith("/__init__.py") else here.rpartition(".")[0]
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -243,6 +284,14 @@ def _imports(rel: str, text: str, packages: set[str]) -> set[str]:
             names.add(mod)
             names.update(f"{mod}.{a.name}" for a in node.names)
     return {n for n in names if n.split(".")[0] in packages}
+
+
+def _parses(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    return True
 
 
 def import_closure(files: dict[str, str], all_modules: set[str]) -> dict[str, str]:
@@ -358,9 +407,13 @@ ignore = ["E501"]
 GITIGNORE = "__pycache__/\n*.pyc\n.venv/\n*.egg-info/\n.pytest_cache/\n.env\n*.sqlite\n"
 
 
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def _dist(requirement: str) -> str:
     """The distribution a requirement names: "moto[s3]>=5.1" is "moto"."""
-    return re.split(r"[\s\[<>=!~;@]", requirement.strip(), maxsplit=1)[0].lower()
+    return _normalized(re.split(r"[\s\[<>=!~;@]", requirement.strip(), maxsplit=1)[0])
 
 
 def requirements(root: Path, package: Package) -> tuple[list[str], dict[str, list[str]]]:
@@ -372,11 +425,11 @@ def requirements(root: Path, package: Package) -> tuple[list[str], dict[str, lis
     lists = [project.get("dependencies", []), *project.get("optional-dependencies", {}).values()]
     known = {_dist(r): r for reqs in lists for r in reqs}
     named = {n for names in (package.dependencies, *package.extras.values()) for n in names}
-    if unknown := sorted(n for n in named if n.lower() not in known):
+    if unknown := sorted(n for n in named if _normalized(n) not in known):
         raise ValueError(f"package: not in the private pyproject.toml: {', '.join(unknown)}")
     return (
-        [known[n.lower()] for n in package.dependencies],
-        {extra: [known[n.lower()] for n in names] for extra, names in package.extras.items()},
+        [known[_normalized(n)] for n in package.dependencies],
+        {extra: [known[_normalized(n)] for n in names] for extra, names in package.extras.items()},
     )
 
 
@@ -397,11 +450,8 @@ def module_list(files: dict[str, str]) -> str:
     for rel, text in sorted(files.items()):
         if not rel.startswith("src/") or not rel.endswith(".py"):
             continue
-        what = _first_sentence(text)
-        if what:
-            by_package.setdefault(rel.split("/")[1], []).append(
-                f"| [`{rel[4:]}`](../{rel}) | {what} |"
-            )
+        what = _first_sentence(text) or "—"
+        by_package.setdefault(rel.split("/")[1], []).append(f"| [`{rel[4:]}`](../{rel}) | {what} |")
     parts = [
         "# Every module",
         "Generated from the first sentence of each file. Files named there that you cannot find "
@@ -410,6 +460,11 @@ def module_list(files: dict[str, str]) -> str:
     for package, rows in by_package.items():
         parts.append(f"## {package}\n\n| File | What it is |\n|---|---|\n" + "\n".join(rows))
     return "\n\n".join(parts) + "\n"
+
+
+def _toml(value: str | list[str]) -> str:
+    # TOML accepts Unicode directly, but not JSON's escaped surrogate pairs or a raw DEL.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def generated(cfg: LayerConfig, files: dict[str, str], year: int, root: Path) -> dict[str, str]:
@@ -424,10 +479,10 @@ def generated(cfg: LayerConfig, files: dict[str, str], year: int, root: Path) ->
         ),
         "pyproject.toml": PYPROJECT.format(
             name=name,
-            description=json.dumps(" ".join(cfg.destination.description.split())),
-            dependencies=json.dumps(dependencies),
-            extras="\n".join(f"{k} = {json.dumps(v)}" for k, v in extras.items()),
-            scripts="\n".join(f"{k} = {json.dumps(v)}" for k, v in cfg.package.scripts.items()),
+            description=_toml(" ".join(cfg.destination.description.split())),
+            dependencies=_toml(dependencies),
+            extras="\n".join(f"{_toml(k)} = {_toml(v)}" for k, v in extras.items()),
+            scripts="\n".join(f"{_toml(k)} = {_toml(v)}" for k, v in cfg.package.scripts.items()),
         ),
         ".gitignore": GITIGNORE,
         "docs/modules.md": module_list(files),
@@ -462,50 +517,78 @@ def build(
     env: dict[str, str] | None = None,
     year: int = 2026,
 ) -> Report:
-    checker = checker_for(root, cfg, env)
+    if root.resolve().is_relative_to(out.resolve()):
+        raise ValueError(f"out: {out} holds the repository, and the build empties it")
+    private = private_terms(root, cfg, env)
+    checker = checker_for(root, cfg, env, private)
+    beside = terms_beside_a_name(set(cfg.terms) | private, cfg.rewrites, cfg.names_fine)
+    as_written = Checker(beside, rules=())
     report = Report(unset=[v for v in cfg.term_env if not harvest_env([v], env)])
-    texts: dict[str, str] = {}
+    published: dict[str, str] = {}
+    originals: dict[str, str] = {}
     for rel in candidates(root, cfg):
         path = root / rel
         raw = checker.scan_file(root, path)  # symlink / binary / size, before reading as text
         if any(f.line == 0 and not f.rule.startswith("name:") for f in raw):
             report.dropped[rel] = sorted({f.rule for f in raw})
             continue
-        text = rewrite(path.read_text(encoding="utf-8"), cfg.rewrites)
+        original = path.read_text(encoding="utf-8")
+        text = rewrite(original, cfg.rewrites)
         new_rel = rewrite(rel, cfg.rewrites)
-        findings = checker.scan_text(new_rel, text)
-        if findings:
-            report.dropped[rel] = sorted({f.rule for f in findings})
+        findings = checker.scan_text(new_rel, text) + as_written.scan_text(rel, original)
+        rules = {f.rule for f in findings}
+        if rel.endswith(".py") and _parses(original) and not _parses(text):
+            rules.add("broken-by-rewrite")
+        if rules:
+            report.dropped[rel] = sorted(rules)
             continue
-        texts[rel] = text
+        if new_rel in published:
+            raise ValueError(f"rewrite: multiple files would publish as {new_rel}")
+        published[new_rel] = text
+        originals[new_rel] = rel
 
+    # Imports are followed by the published names: the rewrites change them in the code too.
     all_modules = {
-        m for p in walk(root / "src") for m in [_module_of(p.relative_to(root).as_posix())] if m
+        m
+        for top in ("src", "tests")
+        for p in walk(root / top)
+        if (m := _module_of(rewrite(p.relative_to(root).as_posix(), cfg.rewrites)))
     }
-    for rel, why in import_closure(texts, all_modules).items():
-        report.dropped[rel] = [why]
-        texts.pop(rel)
+    for name, why in import_closure(published, all_modules).items():
+        report.dropped[originals.pop(name)] = [why]
+        published.pop(name)
+
+    overlay = overlay_files(root, cfg)
+    modules = {
+        name: path.read_text(encoding="utf-8", errors="replace")
+        for name, path in overlay.items()
+        if _module_of(name) and not path.is_symlink()
+    }
+    extra = generated(cfg, published | modules, year, root)
+    for name in extra:
+        if name in published:
+            raise ValueError(f"generated: {name} would replace a published file")
+    for name in overlay:
+        if name in published:
+            raise ValueError(f"overlay: {name} would replace a published file")
 
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    report.kept = sorted(texts)
-    published = {rewrite(rel, cfg.rewrites): text for rel, text in texts.items()}
-    for name, text in (published | generated(cfg, published, year, root)).items():
+    report.kept = sorted(originals.values())
+    for name, text in (published | extra).items():
         dest = out / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding="utf-8")
     # Last, so that a README written for the copy replaces the generated one. Links are copied
     # as links, which the gate then refuses.
-    for name, path in overlay_files(root, cfg).items():
-        if name in published:
-            raise ValueError(f"overlay: {name} would replace a published file")
+    for name, path in overlay.items():
         dest = out / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest, follow_symlinks=False)
 
     report.gate = checker.scan_tree(out)
-    report.missing_required = [p for p in cfg.required if p not in texts]
+    report.missing_required = [p for p in cfg.required if p not in report.kept]
     return report
 
 

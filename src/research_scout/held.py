@@ -18,7 +18,8 @@ works the pile on every scout run:
    its first verdict, for the reason it is not told triage's score (judges/vet.py).
 4. **A last look when its time is up.** `days` after it was held, any change at all in the
    text earns the item a second look, and one of its `looks_per_item` is kept for that day.
-   With no change it is closed, with that as its reason.
+   With no change it is closed, with that as its reason. A text that cannot be read on that
+   day is tried for `check_every_days` more, then the item is closed saying so.
 5. **Settle.** "surface" on a second look: the item has graduated and is passed on, to the
    drip like any item worth a look; if the owner was shown it already, the quiet feed tells him
    once. "drop": it leaves the pile with the vetter's reason. Still "hold": it waits on,
@@ -168,7 +169,10 @@ def _latest_vets(lib: Library) -> dict[str, dict[str, Any]]:
     ):
         if on_trial(r["payload"]):
             continue  # another model on trial (promote.py, arena.py), not the vetter's word
-        payload = json.loads(r["payload"])
+        try:
+            payload = json.loads(r["payload"])
+        except json.JSONDecodeError:
+            continue
         out[r["item_id"]] = {
             "id": int(r["id"]),
             "at": datetime.fromisoformat(r["created_at"]),
@@ -180,16 +184,16 @@ def _latest_vets(lib: Library) -> dict[str, dict[str, Any]]:
 
 
 def _settle(lib: Library, item_id: str, state: str, reason: str, now: datetime) -> None:
-    with lib.db:
-        lib.db.execute(
-            "UPDATE held_items SET state = ?, reason = ?, settled_at = ? WHERE item_id = ?",
-            (
-                state,
-                " ".join(reason.split())[:MAX_REASON_CHARS].rstrip(". "),
-                utc_iso(now),
-                item_id,
-            ),
-        )
+    """Part of the caller's transaction with the judgement that settled the item."""
+    lib.db.execute(
+        "UPDATE held_items SET state = ?, reason = ?, settled_at = ? WHERE item_id = ?",
+        (
+            state,
+            " ".join(reason.split())[:MAX_REASON_CHARS].rstrip(". "),
+            utc_iso(now),
+            item_id,
+        ),
+    )
 
 
 def _read_by(vet: dict[str, Any]) -> tuple[str, str, str]:
@@ -247,6 +251,43 @@ def _why_again(lib: Library, row: Held, vet: dict[str, Any]) -> str:
     return "the vetter or the interests it works from changed and it was vetted again"
 
 
+def _apply_vet(
+    lib: Library, row: Held, vet: dict[str, Any], now: datetime, out: dict[str, Any]
+) -> None:
+    """Advance the judgement id only with its result. A saved second look can be replayed
+    here if the job stopped after recording the judgement."""
+    payload = vet["payload"]
+    second = payload.get("second_look")
+    why = second["why"] if second else _why_again(lib, row, vet)
+    mark, marks, kind = _read_by(vet)
+    with lib.db:
+        lib.db.execute(
+            "UPDATE held_items SET judgement_id = ?, fingerprint = ?, sketch = ?, "
+            "evidence = ? WHERE item_id = ?",
+            (vet["id"], mark, marks, kind, row.item_id),
+        )
+        if second:
+            lib.db.execute(
+                "UPDATE held_items SET looks = ?, checks = checks + 1, checked_at = ? "
+                "WHERE item_id = ?",
+                (second["n"], utc_iso(vet["at"]), row.item_id),
+            )
+        verdict = payload.get("verdict")
+        if verdict == "surface":
+            _settle(lib, row.item_id, "graduated", why, now)
+            out["graduated"].append(row.item_id)
+        elif verdict == "drop":
+            said = str(payload.get("summary", "")).strip()
+            then = "then " if second else ""
+            _settle(lib, row.item_id, "dropped", f"{why}; the vetter {then}dropped it: {said}", now)
+            out["dropped"].append(row.item_id)
+        elif second and second.get("final"):
+            _settle(
+                lib, row.item_id, "closed", f"{why}, and it is still thin {second['final']}", now
+            )
+            out["closed"].append(row.item_id)
+
+
 def settle_outside(
     lib: Library,
     now: datetime,
@@ -261,30 +302,19 @@ def settle_outside(
         for r in lib.db.execute("SELECT item_id, kind FROM feedback ORDER BY id")
     }
     for row in rows(lib, "waiting"):
+        vet = latest.get(row.item_id)
         said = SETTLED_BY_RATING.get(rating.get(row.item_id, ""))
         if said is not None:
-            _settle(lib, row.item_id, "closed", f"rated {said}", now)
+            with lib.db:
+                if vet and vet["id"] > row.judgement_id:
+                    lib.db.execute(
+                        "UPDATE held_items SET judgement_id = ? WHERE item_id = ?",
+                        (vet["id"], row.item_id),
+                    )
+                _settle(lib, row.item_id, "closed", f"rated {said}", now)
             out["closed"].append(row.item_id)
-            continue
-        vet = latest.get(row.item_id)
-        if vet is None or vet["id"] <= row.judgement_id:
-            continue
-        verdict = vet["payload"].get("verdict")
-        why = _why_again(lib, row, vet)
-        mark, marks, kind = _read_by(vet)
-        with lib.db:  # a newer vetting read newer evidence: compare with that from now on
-            lib.db.execute(
-                "UPDATE held_items SET judgement_id = ?, fingerprint = ?, sketch = ?, "
-                "evidence = ? WHERE item_id = ?",
-                (vet["id"], mark, marks, kind, row.item_id),
-            )
-        if verdict == "surface":
-            _settle(lib, row.item_id, "graduated", why, now)
-            out["graduated"].append(row.item_id)
-        elif verdict == "drop":
-            said = str(vet["payload"].get("summary", "")).strip()
-            _settle(lib, row.item_id, "dropped", f"{why}; the vetter dropped it: {said}", now)
-            out["dropped"].append(row.item_id)
+        elif vet and vet["id"] > row.judgement_id:
+            _apply_vet(lib, row, vet, now, out)
 
 
 def due(lib: Library, cfg: HeldConfig, now: datetime) -> list[Held]:
@@ -403,7 +433,8 @@ def work_held(
         return row.held_at + timedelta(days=cfg.days) - SLACK <= now
 
     def close(row: Held, why: str) -> None:
-        _settle(lib, row.item_id, "closed", why, now)
+        with lib.db:
+            _settle(lib, row.item_id, "closed", why, now)
         out["closed"].append(row.item_id)
 
     # 1. Free looks: fetch the evidence again and compare it with what the vetter read.
@@ -424,6 +455,14 @@ def work_held(
                 detail = ""
         out["checked"] += 1
         change, adopt = what_changed(row, detail)
+        # On its last day a fetch that fails is still not news: it says nothing about whether
+        # there is new evidence. It waits one round of free looks more, and no longer.
+        unread = not fingerprint(detail) and row.evidence not in UNREAD
+        if change is None and unread and time_up(row):
+            _touch(lib, row, now)
+            if row.held_at + timedelta(days=cfg.days + cfg.check_every_days) - SLACK <= now:
+                close(row, f"its evidence could not be read again {after}")
+            continue
         if change is None:
             _touch(lib, row, now, adopt=detail if adopt else None)
             if time_up(row):
@@ -443,7 +482,7 @@ def work_held(
             continue
         wants.append((row, item, detail, change))
 
-    def look(row: Held, item: Item, detail: str, change: Change) -> Judgement | None:
+    def look(row: Held, item: Item, detail: str, change: Change) -> tuple[int, Judgement] | None:
         before = latest.get(row.item_id, {})
         log: dict[str, Any] = {
             "run_id": run_id,
@@ -471,7 +510,10 @@ def work_held(
             "why": change.words,
             "was_score": log["from_score"],
         }
+        if time_up(row) and j.payload["verdict"] == "hold":
+            j.payload["second_look"]["final"] = after
         lib.add_judgement(j, run_id)
+        judgement_id = lib.db.execute("SELECT last_insert_rowid()").fetchone()[0]
         lib.add_escalation(
             **log,
             outcome="judged",
@@ -480,7 +522,7 @@ def work_held(
             usd=j.cost_usd,
         )
         out["looked"] += 1
-        return j
+        return judgement_id, j
 
     # 2. Second looks, where there is new evidence: items whose time is up first, then the
     #    ones the vetter scored highest when it held them.
@@ -506,13 +548,13 @@ def work_held(
                     f"still thin {after}",
                 )
             continue
-        j: Judgement | None = None
-        if out["stopped"] is None and out["looked"] < cfg.looks_per_run:
+        result = None
+        if out["stopped"] is None and out["looked"] + out["skipped"] < cfg.looks_per_run:
             if out_of_time():
                 out["stopped"] = OUT_OF_TIME
             else:
-                j = look(row, item, detail, change)
-        if j is None:
+                result = look(row, item, detail, change)
+        if result is None:
             # No second look was to be had this run. An item with time left tries again at
             # its next free look. One whose time is up stays due and comes first next run,
             # until it has waited as long as one round of free looks takes.
@@ -525,37 +567,17 @@ def work_held(
                     f"{cfg.check_every_days:g} days of its time being up",
                 )
             continue
-        newest = lib.db.execute(
-            "SELECT MAX(id) FROM judgements WHERE judge = 'vet' AND item_id = ?", (row.item_id,)
-        ).fetchone()[0]
-        with lib.db:
-            lib.db.execute(
-                "UPDATE held_items SET looks = looks + 1, judgement_id = ? WHERE item_id = ?",
-                (newest, row.item_id),
-            )
-        _touch(lib, row, now, adopt=detail)
-        verdict = str(j.payload["verdict"])
-        if verdict == "surface":
-            _settle(lib, row.item_id, "graduated", change.words, now)
-            out["graduated"].append(row.item_id)
-        elif verdict == "drop":
-            said = str(j.payload.get("summary", "")).strip()
-            _settle(
-                lib,
-                row.item_id,
-                "dropped",
-                f"{change.words}; the vetter then dropped it: {said}",
-                now,
-            )
-            out["dropped"].append(row.item_id)
-        elif final:
-            close(row, f"{change.words}, and it is still thin {after}")
+        judgement_id, j = result
+        _apply_vet(lib, row, {"id": judgement_id, "at": now, "payload": j.payload}, now, out)
     out["usd"] = round(vet.ledger.job_spent - spent_before, 6)
     out["seconds"] = round(clock() - started, 1)
     pile = rows(lib, "waiting")
     out["waiting"] = len(pile)
     out["overdue"] = sum(1 for r in pile if time_up(r))
     return out
+
+
+_BRACKETS = str.maketrans("[]", "()")  # as digest.py, which imports this module
 
 
 def digest_lines(lib: Library, now: datetime, days: float) -> list[str]:
@@ -583,7 +605,9 @@ def digest_lines(lib: Library, now: datetime, days: float) -> list[str]:
             if r.state != state:
                 continue
             item = lib.get_item(r.item_id)
-            title = " ".join(item.title.split())[:120] if item else r.item_id
+            # The title and the reason are a stranger's words, or a model's about them.
+            title = " ".join(item.title.split())[:120].translate(_BRACKETS) if item else r.item_id
             link = f"[{title}]({item.url})" if item else title
-            lines.append(f"- {lead}: {link} `{r.item_id}`: {r.reason}.")
+            reason = " ".join(r.reason.split()).translate(_BRACKETS)
+            lines.append(f"- {lead}: {link} `{r.item_id}`: {reason}.")
     return [*lines, ""]

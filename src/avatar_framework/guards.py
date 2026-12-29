@@ -34,6 +34,7 @@ from typing import Annotated, Any, NotRequired, cast
 
 from langchain.agents.middleware import AgentMiddleware, AgentState, ModelRequest, ModelResponse
 from langchain.agents.middleware.types import PrivateStateAttr, ToolCallRequest
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -41,6 +42,7 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
     ToolMessage,
+    convert_to_messages,
 )
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command
@@ -215,7 +217,8 @@ class SpendCap(AgentMiddleware[SpendState, Any, Any]):
             _prompt_tokens(request, self.media_tokens) * prices[0]
             + _output_limit(request) * prices[1]
         ) / 1_000_000
-        run = str(request.state.get("spend_run") or "")
+        # A call outside an agent's loop with no run given is a run of its own.
+        run = str(request.state.get("spend_run") or uuid.uuid4().hex)
         return self._reserve(run, model, worst), prices
 
     def _after(self, row: int, prices: tuple[float, float], response: Any) -> None:
@@ -354,6 +357,8 @@ def _prompt_tokens(request: ModelRequest[Any], media_tokens: Mapping[str, int]) 
 def _schemas(response_format: Any) -> Any:
     specs = getattr(response_format, "schema_specs", None)
     specs = specs or [getattr(response_format, "schema_spec", None)]
+    if specs == [None] and hasattr(response_format, "schema"):  # AutoStrategy, a bare schema
+        specs = ToolStrategy(response_format.schema).schema_specs
     return [getattr(s, "json_schema", str(s)) for s in specs]
 
 
@@ -458,22 +463,37 @@ def _map_content(content: str | list[Any], change: Callable[[str], str]) -> str 
         if isinstance(block, str)
         else {**block, "text": change(str(block["text"]))}
         if block.get("type") == "text" and "text" in block
+        else _map_search_result(block, change)
+        if block.get("type") == "search_result"
         else block
         for block in content
     ]
+
+
+def _map_search_result(block: dict[str, Any], change: Callable[[str], str]) -> dict[str, Any]:
+    """A search result's title and texts are a stranger's as much as a text block is."""
+    out = dict(block)
+    if "title" in out:
+        out["title"] = change(str(out["title"]))
+    if "content" in out:
+        out["content"] = _map_content(out["content"], change)
+    return out
 
 
 def _each_text(
     result: ToolMessage | Command[Any], change: Callable[[str], str]
 ) -> ToolMessage | Command[Any]:
     """The tool's result with every text in it changed."""
+    if isinstance(result, list):  # a tool may return several messages and commands
+        return cast(ToolMessage, [_each_text(r, change) for r in result])
     if isinstance(result, ToolMessage):
         return result.model_copy(update={"content": _map_content(result.content, change)})
     update = result.update
     if not isinstance(update, dict) or not isinstance(update.get("messages"), list):
         return result
     messages = [
-        _each_text(m, change) if isinstance(m, ToolMessage) else m for m in update["messages"]
+        _each_text(m, change) if isinstance(m, ToolMessage) else m
+        for m in convert_to_messages(update["messages"])  # a message may be written as a dict
     ]
     return Command(
         graph=result.graph,
@@ -587,15 +607,27 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
     def _clean(self, state: Any, name: str, result: Any) -> ToolMessage | Command[Any]:
         if name in self.trusted:
             return cast(ToolMessage, result)
-        asked = [m.text for m in state.get("messages", []) if isinstance(m, HumanMessage)]
+        asked = [
+            m.text
+            for m in state.get("messages", [])
+            # A summary is written like a message of the user's, and retells strangers' text.
+            if isinstance(m, HumanMessage) and "lc_source" not in m.additional_kwargs
+        ]
         run = str(state.get("spend_run") or "")
         return _each_text(result, lambda text: self.clean(text, asked[-1] if asked else "", run))
 
     def clean(self, text: str, request: str = "", run: str = "") -> str:
         """The text without the pieces that the second model pointed at."""
-        text = clean(text, ("untrusted",))
+        # Noted here: once the tricks are cleaned out, the fence after this has nothing to name.
+        tricks = [s for s in signals(text) if s != "addresses the model"]
+        note = f"\n(Removed from this result: {' and '.join(tricks)}.)" if tricks else ""
+        out = self._cleaned(clean(text, ("untrusted",)), request, run)
+        return out if out == WITHHELD else out + note
+
+    def _cleaned(self, text: str, request: str, run: str) -> str:
         if not text.strip():
             return text
+        run = run or uuid.uuid4().hex  # the calls for one result are one run
         pieces = _pieces(text)
         cut: set[int] = set()
         parts = _windows(pieces, self.at_once)
@@ -677,12 +709,24 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
 
 # ---- quotes --------------------------------------------------------------------------------------
 
+# What the guards themselves write into a tool's result.
+_NOTES = re.compile(
+    rf"{re.escape(REMOVED)}|{re.escape(WITHHELD)}"
+    r"|(?<=</untrusted>\n)\(Removed from this result: [^)\n]*\)"
+)
+
 
 def quotes_found(quotes: list[str], messages: Iterable[AnyMessage]) -> list[bool]:
-    """For each quote: do its words, in order, stand in what the agent's tools returned?
+    """For each quote: do its words, in order, stand in one of the results the agent's tools
+    returned?
 
     Ask for quotes in the agent's structured answer, then check them here. It proves that a
-    quote is real, not that it supports the claim. Under four words is never found.
+    quote is real, not that it supports the claim. Under four words is never found. Neither an
+    error message, which can repeat the model's own words, nor a note of the guards counts.
     """
-    text = "\n".join(m.text for m in messages if isinstance(m, ToolMessage))
-    return quote_check.check(quotes, text)
+    checked = [
+        quote_check.check(quotes, _NOTES.sub(" ", m.text))
+        for m in messages
+        if isinstance(m, ToolMessage) and m.status != "error"
+    ]
+    return [any(found[i] for found in checked) for i in range(len(quotes))]

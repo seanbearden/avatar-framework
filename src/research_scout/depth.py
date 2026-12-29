@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 CARDS = "depth/cards/"
 TAPS = "depth/taps/"
 TALLY = "depth/tally.json"  # his predictions so far, for the line under each answer
+_PREDICTIONS = threading.Lock()
 # callback_data is "<code>:<ticket>", in the namespace the rating buttons use (ru, rn, rk),
 # with the Kalshi buttons and the time-saver's. None of those begins with d, p or q.
 RUNGS: dict[str, str] = {"d1": "one", "d2": "five", "ds": "source"}
@@ -193,8 +195,13 @@ def one_minute(item: Item, vet: dict[str, Any], triage: dict[str, Any], *, link:
 
 
 def _cut(text: str, room: int) -> str:
-    """`text` in at most `room` characters, cut after a whole word."""
-    return text if len(text) <= room else text[: room - 1].rsplit(None, 1)[0] + " …"
+    """`text` in at most `room` characters, cut after a whole word when one fits."""
+    if room <= 0:
+        return ""
+    if len(text) <= room:
+        return text
+    words = text[: room - 1].rsplit(None, 1)
+    return words[0] + " …" if len(words) == 2 else text[: room - 1] + "…"
 
 
 def five_minutes(item: Item, brief: str, *, link: bool) -> str:
@@ -296,9 +303,17 @@ def brier(p: float, truth: bool) -> float:
 def _tally(blobs: Blobs) -> tuple[int, float]:
     try:
         data = json.loads(blobs.get(TALLY) or b"")
-        return int(data["n"]), float(data["sum"])
+        n, total = int(data["n"]), float(data["sum"])
     except (ValueError, KeyError, TypeError):
         return 0, 0.0
+    # Finish an interrupted card write before another answer can advance the tally.
+    if tid := data.get("pending"):
+        record = read_card(blobs, tid)
+        if record and isinstance(record.get("predict"), dict):
+            record["predict"]["p"] = data["p"]
+            write_card(blobs, tid, record)
+        blobs.put(TALLY, json.dumps({"n": n, "sum": total}).encode())
+    return n, total
 
 
 def reveal_text(predict: dict[str, Any], p: float, n: int, total: float) -> str:
@@ -321,7 +336,10 @@ def reveal_text(predict: dict[str, Any], p: float, n: int, total: float) -> str:
     room = MAX_REVEAL_CHARS - len(head) - 2
     if len(card) > room:  # keep the end, where the link is
         body, _, last = card.rpartition("\n")
-        card = f"{body[: max(0, room - len(last) - 3)].rstrip()} …\n{last}"
+        if len(last) + 3 > room:
+            card = _cut(card, room)
+        else:
+            card = f"{body[: room - len(last) - 3].rstrip()} …\n{last}"
     return head + (f"\n\n{card}" if card else "")
 
 
@@ -348,6 +366,15 @@ def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) 
     """the owner tapped one of this module's buttons. No library and no model: everything said here
     was written to the bucket by the job that sent the card."""
     now = now or datetime.now(UTC)
+    if code in PROBS:
+        with _PREDICTIONS:
+            return _take_tap(blobs, code, tid, now, _tally(blobs))
+    return _take_tap(blobs, code, tid, now, None)
+
+
+def _take_tap(
+    blobs: Blobs, code: str, tid: str, now: datetime, tally: tuple[int, float] | None
+) -> Tap:
     record = read_card(blobs, tid)
     try:
         expires = datetime.fromisoformat(str((record or {})["expires_at"]))
@@ -363,7 +390,7 @@ def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) 
 
     if code in RUNGS:
         rung = RUNGS[code]
-        text = str(record.get("url") if rung == "source" else record.get(rung) or "")
+        text = str(record.get("url" if rung == "source" else rung) or "")
         if not text:
             return Tap("Nothing more on file for this one")
         note()
@@ -379,7 +406,8 @@ def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) 
         predict = record.get("predict")
         if not isinstance(predict, dict) or "truth" not in predict:
             return Tap("Nothing to predict here")
-        n, total = _tally(blobs)
+        assert tally is not None
+        n, total = tally
         if predict.get("p") is not None:
             # The buttons are still there, so the message was never rewritten: show it now, or
             # the card behind the question would stay hidden for good.
@@ -387,12 +415,25 @@ def take_tap(blobs: Blobs, code: str, tid: str, *, now: datetime | None = None) 
             if not n:
                 n, total = 1, brier(p, bool(predict["truth"]))
         else:
-            p, toast = PROBS[code], f"You said {PROBS[code]:.0%}"
-            note()  # first: this is what the library counts
+            # The previous turn may have stopped between saving the tap and saving the card.
+            first = next(
+                (
+                    m[3]
+                    for name in sorted(blobs.list(f"{TAPS}{tid}/"))
+                    if (m := _TAP.fullmatch(name)) and m[3] in PROBS
+                ),
+                None,
+            )
+            p = PROBS[first or code]
+            toast = "Already answered: your first answer stands" if first else f"You said {p:.0%}"
+            if not first:
+                note()  # first: this is what the library counts
             n, total = n + 1, total + brier(p, bool(predict["truth"]))
+            score = {"n": n, "sum": round(total, 6)}
+            blobs.put(TALLY, json.dumps({**score, "pending": tid, "p": p}).encode())
             record["predict"] = {**predict, "p": p}
             write_card(blobs, tid, record)
-            blobs.put(TALLY, json.dumps({"n": n, "sum": round(total, 6)}).encode())
+            blobs.put(TALLY, json.dumps(score).encode())
         keyboard = card_keyboard(tid, "hook", record) if predict.get("rateable") else None
         return Tap(toast, "replace", reveal_text(record["predict"], p, n, total), keyboard)
     recall = record.get("recall")
@@ -457,8 +498,8 @@ def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
                 with lib.db:
                     done = lib.db.execute(
                         "UPDATE predictions SET p = ?, answered_at = ? "
-                        "WHERE ticket = ? AND p IS NULL",
-                        (PROBS[code], tapped, tid),
+                        "WHERE ticket = ? AND (p IS NULL OR answered_at > ?)",
+                        (PROBS[code], tapped, tid, tapped),
                     ).rowcount
                 outcome = "predicted" if done else "a later answer"
                 out["predicted"] += int(bool(done))
@@ -477,10 +518,18 @@ def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
                     outcome = "recall shown" if done else "shown before"
                 else:
                     done = lib.db.execute(
-                        "UPDATE recalls SET grade = ?, graded_at = ? WHERE ticket = ?",
-                        (GRADES[code or ""], tapped, tid),
+                        "UPDATE recalls SET grade = ?, graded_at = ? WHERE ticket = ? "
+                        "AND (graded_at IS NULL OR graded_at <= ?)",
+                        (GRADES[code or ""], tapped, tid, tapped),
                     ).rowcount
-                    outcome = "recall graded" if done else "unknown ticket"
+                    if done:
+                        outcome = "recall graded"
+                    elif lib.db.execute(
+                        "SELECT 1 FROM recalls WHERE ticket = ?", (tid,)
+                    ).fetchone():
+                        outcome = "older grade"
+                    else:
+                        outcome = "unknown ticket"
                     out["recalled"] += int(bool(done))
         if outcome in ("not a tap", "unknown ticket"):
             out["rejected"][outcome] = out["rejected"].get(outcome, 0) + 1

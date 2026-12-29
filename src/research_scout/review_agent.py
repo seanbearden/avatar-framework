@@ -155,7 +155,9 @@ class Tree:
 
     def listing(self, folder: str) -> str:
         """One level of a folder, like `ls`."""
-        prefix = folder.strip("/").removeprefix(".").strip("/")
+        prefix = folder.strip("/").removeprefix("./").strip("/")
+        if prefix == ".":
+            prefix = ""
         prefix = f"{prefix}/" if prefix else ""
         names = set()
         for path in [*self.files, *self.skipped]:
@@ -204,7 +206,7 @@ def locate(text: str, quote: str, near: frozenset[int]) -> int:
     found = []
     for i in range(len(rows) - len(want) + 1):
         got = [s for _, s in rows[i : i + len(want)]]
-        if got == want or all(w in g for w, g in zip(want, got, strict=True)):
+        if got == want:
             found.append(rows[i][0])
     return next((n for n in found if n in near), found[0] if found else 0)
 

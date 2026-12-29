@@ -205,9 +205,10 @@ def make(lib: Library, cfg: AllowanceConfig, tz: tzinfo, now: datetime) -> Allow
     total = next((r for r in rows if r.lane == ALL), None)
     useful, shown = (total.useful, total.slots) if total is not None else (0, 0)
     with lib.db:
-        lib.db.execute(
+        inserted = lib.db.execute(
             "INSERT INTO allowances (week, useful, slots, usd, floor_usd, usd_per_useful, "
-            "ceiling_usd, made_at, next_due, model) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "ceiling_usd, made_at, next_due, model) VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(week) DO NOTHING",
             (
                 week.isoformat(),
                 useful,
@@ -221,6 +222,8 @@ def make(lib: Library, cfg: AllowanceConfig, tz: tzinfo, now: datetime) -> Allow
                 MODEL,
             ),
         )
+    if not inserted.rowcount:
+        return None
     r = lib.db.execute("SELECT * FROM allowances WHERE week = ?", (week.isoformat(),)).fetchone()
     return _row(r)
 
@@ -330,7 +333,7 @@ def records(
         "SELECT lane, looked_at, verdict FROM earned_looks WHERE outcome = 'judged' ORDER BY id"
     ):
         at = parse_ts(r["looked_at"])
-        if at is not None and at >= since:
+        if at is not None and since <= at <= now:
             row = out.setdefault(r["lane"], [0, 0, 0, 0])
             row[0] += 1
             row[1] += r["verdict"] in PASSED
@@ -485,13 +488,9 @@ def spend(
         if j is not None:
             streak = 0
             j.payload["escalated_for"] = REASON
-            lib.add_judgement(j, run_id)
             verdict = str(j.payload["verdict"])
-            lib.add_escalation(
-                **log, outcome="judged", to_score=j.score, verdict=verdict, usd=j.cost_usd
-            )
-            out["looks"] += 1
-            out["verdicts"][verdict] = out["verdicts"].get(verdict, 0) + 1
+        # The charge and the verdict are one commit: a run killed between two would leave a paid
+        # look that the allowance never sees, of an item that is not looked at again.
         with lib.db:
             lib.db.execute(
                 "INSERT INTO earned_looks (allowance_id, looked_at, run_id, item_id, lane, worth, "
@@ -501,6 +500,14 @@ def spend(
                 + why
                 + (score, "judged" if j is not None else "error", verdict, cost),
             )
+            if j is not None:
+                lib.add_judgement(j, run_id)  # commits both
+        if j is not None:
+            lib.add_escalation(
+                **log, outcome="judged", to_score=j.score, verdict=verdict, usd=j.cost_usd
+            )
+            out["looks"] += 1
+            out["verdicts"][verdict] = out["verdicts"].get(verdict, 0) + 1
         if target is not None:
             target.looks_all += 1
         if target is not None and for_goal:
@@ -572,7 +579,7 @@ def found(lib: Library, now: datetime, *, allowance: int | None = None, weeks: i
         rows = [r for r in rows if r["allowance_id"] == allowance]
     else:
         since = now - timedelta(weeks=weeks)
-        rows = [r for r in rows if (parse_ts(r["looked_at"]) or NEVER) >= since]
+        rows = [r for r in rows if since <= (parse_ts(r["looked_at"]) or NEVER) <= now]
     old = [r for r in rows if (parse_ts(r["looked_at"]) or now) <= now - SETTLED]
     passed = {r["item_id"] for r in old if r["verdict"] in PASSED}
     cards: dict[str, Slot] = {}
@@ -632,10 +639,17 @@ def text(lib: Library, tz: tzinfo, now: datetime, cfg: AllowanceConfig | None = 
             f"{lane_name(lane)} {n}"
             for lane, n in sorted(mine.by_lane.items(), key=lambda kv: (-kv[1], lane_name(kv[0])))
         )
-        lines.append(
-            f"{_n(mine.looks, 'look')} so far cost {money(mine.usd)}. Each went to the lane "
-            f"where a look may be worth most by the lanes' records: {lanes}."
-        )
+        # Looks that went to the week's goal's lane ahead of the rule (goal.py).
+        aimed = lib.db.execute(
+            "SELECT COUNT(*) FROM earned_looks e WHERE e.allowance_id = ? AND EXISTS "
+            "(SELECT 1 FROM goal_looks g WHERE g.run_id = e.run_id AND g.item_id = e.item_id)",
+            (a.id,),
+        ).fetchone()[0]
+        rule = "the lane where a look may be worth most by the lanes' records"
+        went = f"Each went to {rule}"
+        if aimed:
+            went = f"{aimed} of them went to the lane of the week's goal first, and the others to {rule}"
+        lines.append(f"{_n(mine.looks, 'look')} so far cost {money(mine.usd)}. {went}: {lanes}.")
     else:
         lines.append("No look has been paid from it yet.")
     weeks = (cfg or AllowanceConfig()).window_weeks

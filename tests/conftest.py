@@ -1,4 +1,5 @@
-"""Shared by every test: SQLite files that do not wait for the disk.
+"""Shared by every test: SQLite files that do not wait for the disk, and new libraries copied from
+one that is ready.
 
 A library is some fifty migrations, each its own commit, and SQLite waits for the disk at every
 commit so that a power cut cannot lose it. No test cuts the power, and the files are thrown away.
@@ -14,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from research_scout import library
+
 _connect = sqlite3.connect
 
 
@@ -24,6 +27,36 @@ def _connect_without_waiting(*args: Any, **kwargs: Any) -> sqlite3.Connection:
 
 
 sqlite3.connect = _connect_without_waiting
+
+_migrate = library.Library.migrate
+_steps = library.MIGRATIONS
+_ready: list[sqlite3.Connection] = []
+
+
+def _migrate_by_copy(self: library.Library) -> int:
+    """An empty file gets the tables of one library that went through every migration, in 1 ms and
+    not 17: the tests open thousands. A file with anything in it, or other migrations than the
+    real ones, takes the real way (test_migrations.py takes it always)."""
+    if (
+        library.MIGRATIONS is not _steps
+        or self.db.execute("SELECT 1 FROM sqlite_master").fetchone()
+    ):
+        return _migrate(self)
+    if not _ready:
+        first = library.Library.__new__(library.Library)
+        first.db = _connect(":memory:", check_same_thread=False)
+        _migrate(first)
+        _ready.append(first.db)
+    _ready[0].backup(self.db)
+    return self.schema_version()
+
+
+library.Library.migrate = _migrate_by_copy  # type: ignore[method-assign]
+
+
+@pytest.fixture
+def real_migrations(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(library.Library, "migrate", _migrate)
 
 
 @pytest.fixture

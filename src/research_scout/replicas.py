@@ -23,8 +23,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import stat
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -293,7 +295,7 @@ def replicate(
     now: datetime | None = None,
 ) -> dict[str, str]:
     """Encrypt the library once and copy it to every store. Per store: `ok`, `unchanged`
-    (the newest copy there already has these bytes) or the error. Never raises."""
+    (the newest copy has these bytes for the same recipients) or the error. Never raises."""
     if not cfg.enabled:
         return {}
     recipients = cfg.recipients()
@@ -302,15 +304,22 @@ def replicate(
             "config": "replicas need an age public key (age1...) in recipient or body_recipient"
         }
     now = now or datetime.now(UTC)
-    plain = library_path.read_bytes()
+    try:
+        plain = library_path.read_bytes()
+    except OSError as exc:
+        return {target.name: f"{type(exc).__name__}: {exc}"[:300] for target, _ in stores}
     sha = hashlib.sha256(plain).hexdigest()
     try:
         cipher = encrypt(plain, recipients)
     except Exception as exc:  # noqa: BLE001
         return {"encrypt": f"{type(exc).__name__}: {exc}"[:300]}
-    name = f"{_stamp(now)}-g{generation}"
+    # Readers sort keys. Keep the old seconds prefix and sort after legacy "-g" names.
+    stamp = f"{_stamp(now)}-t{now.microsecond:06d}"
+    suffix = secrets.token_hex(12)
+    recipient_hash = hashlib.sha256("\n".join(sorted(set(recipients))).encode()).hexdigest()
     manifest = {
         "generation": generation,
+        "recipients_sha256": recipient_hash,
         "sha256": sha,
         "size": len(plain),
         "encrypted_size": len(cipher),
@@ -324,15 +333,26 @@ def replicate(
     for target, store in stores:
         try:
             last = latest_manifest(store, target.prefix)
-            if last is not None and last.get("sha256") == sha and _there(store, last):
+            if (
+                last is not None
+                and last.get("sha256") == sha
+                and last.get("recipients_sha256") == recipient_hash
+                and _there(store, last)
+            ):
                 out[target.name] = "unchanged"
                 continue
+            sequence = 0
+            if last and last.get("created") == manifest["created"]:
+                sequence = last.get("sequence", 0) + 1
+            name = f"{stamp}-{sequence:08d}-g{generation:020d}-{suffix}"
             obj = f"{target.prefix}library/{name}.sqlite.age"
             # Data first, manifest second: a manifest never points at a missing object.
             store.put(obj, cipher)
             store.put(
                 f"{target.prefix}manifests/{name}.json",
-                json.dumps(manifest | {"object": obj}, sort_keys=True).encode(),
+                json.dumps(
+                    manifest | {"object": obj, "sequence": sequence}, sort_keys=True
+                ).encode(),
             )
             out[target.name] = "ok"
         except Exception as exc:  # noqa: BLE001 - a replica must never fail the run
@@ -384,22 +404,25 @@ def restore(store: BlobStore, prefix: str, identity: str, dest: Path) -> dict[st
     m = latest_manifest(store, prefix)
     if m is None:
         raise RuntimeError("no copies to restore from")
+    result = {k: m[k] for k in ("generation", "created", "sha256", "_key")}
     plain = decrypt(store.get(m["object"]), identity)
     if hashlib.sha256(plain).hexdigest() != m["sha256"]:
         raise RuntimeError("SHA-256 differs from the manifest")
-    tmp = dest.with_suffix(".restoring")
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(plain)
-    db = sqlite3.connect(str(tmp))
-    try:
-        check = db.execute("PRAGMA integrity_check").fetchone()[0]
-    finally:
-        db.close()
-    if check != "ok":
-        tmp.unlink()
-        raise RuntimeError(f"integrity_check said {check}")
-    tmp.replace(dest)
-    return {k: m[k] for k in ("generation", "created", "sha256", "_key")}
+    if not plain:
+        raise RuntimeError("the library is empty")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+        tmp = Path(folder) / "library.sqlite"
+        tmp.write_bytes(plain)
+        db = sqlite3.connect(str(tmp))
+        try:
+            check = db.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            db.close()
+        if check != "ok":
+            raise RuntimeError(f"integrity_check said {check}")
+        tmp.replace(dest)
+    return result
 
 
 def _why_unreadable(cipher: bytes, manifest: dict[str, Any]) -> str:
@@ -421,8 +444,6 @@ def _why_unreadable(cipher: bytes, manifest: dict[str, Any]) -> str:
 def verify(store: BlobStore, target: ReplicaTarget, identity: str) -> dict[str, Any]:
     """The full drill: newest copy -> decrypt -> SHA-256 -> SQLite integrity check -> counts.
     Needs the private key, so it runs on the owner's machine."""
-    import tempfile
-
     from .library import LEGACY, MIGRATIONS
 
     m = latest_manifest(store, target.prefix)

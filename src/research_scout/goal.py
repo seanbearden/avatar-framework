@@ -351,21 +351,21 @@ def on_file(lib: Library, week: str | None = None) -> Goal | None:
 def running(lib: Library, now: datetime) -> Goal | None:
     """The goal whose week `now` falls in, from the moment it was set. None when that week
     has no goal, or its goal was dropped."""
-    for r in lib.db.execute(
+    at = utc_iso(now)
+    row = lib.db.execute(
         "SELECT * FROM weekly_goals WHERE lane IS NOT NULL AND dropped_at IS NULL "
-        "ORDER BY week DESC LIMIT 2"
-    ):
-        g = _goal(r)
-        if g.set_at <= now < g.ends_at:
-            return g
-    return None
+        "AND set_at <= ? AND ends_at > ? ORDER BY week DESC LIMIT 1",
+        (at, at),
+    ).fetchone()
+    return None if row is None else _goal(row)
 
 
 def last_judged(lib: Library, now: datetime) -> Goal | None:
     """The newest goal that was judged, while that is news."""
     row = lib.db.execute(
-        "SELECT * FROM weekly_goals WHERE lane IS NOT NULL AND judged_at IS NOT NULL "
-        "AND dropped_at IS NULL ORDER BY week DESC LIMIT 1"
+        "SELECT * FROM weekly_goals WHERE lane IS NOT NULL AND judged_at <= ? "
+        "AND dropped_at IS NULL ORDER BY week DESC LIMIT 1",
+        (utc_iso(now),),
     ).fetchone()
     if row is None:
         return None
@@ -463,19 +463,21 @@ def make(
         return s.weeks, s.useful, wanted[x], had[x], round(named, 4)
 
     with lib.db:
-        lib.db.execute("DELETE FROM weekly_goals WHERE week = ?", (this.isoformat(),))
         lib.db.execute(
+            "DELETE FROM weekly_goals WHERE week = ? AND lane IS NULL", (this.isoformat(),)
+        )
+        cur = lib.db.execute(
             "INSERT INTO weekly_goals (week, lane, twin, why, weeks, hits, useful, need, had, "
             "chance, twin_hits, twin_useful, twin_need, twin_had, twin_chance, open_lanes, "
             "idle, slots_cap, looks_cap, starts_at, ends_at, set_at, model) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(week) DO NOTHING",
             (this.isoformat(), lane, twin, why, weeks)
             + numbers(lane)
             + numbers(twin)
             + (len(open_to), json.dumps(idle), cfg.slots, cfg.looks, utc_iso(first), utc_iso(end))
             + (utc_iso(now), MODEL),
         )
-    return on_file(lib, this.isoformat())
+    return on_file(lib, this.isoformat()) if cur.rowcount else None
 
 
 def judge(lib: Library, tz: tzinfo, now: datetime) -> list[Goal]:
@@ -494,19 +496,22 @@ def judge(lib: Library, tz: tzinfo, now: datetime) -> list[Goal]:
     if not open_rows:
         return []
     shown = slots(lib, now)
+    judged = []
     for g in open_rows:
         mine = tally(shown, g.lane, g.starts_at, g.ends_at)
         theirs = tally(shown, g.twin, g.starts_at, g.ends_at) if g.twin is not None else Tally()
         with lib.db:
-            lib.db.execute(
+            cur = lib.db.execute(
                 "UPDATE weekly_goals SET judged_at = ?, shown = ?, rated = ?, got = ?, "
                 "aimed = ?, looks = ?, met = ?, twin_shown = ?, twin_rated = ?, twin_got = ?, "
-                "twin_met = ? WHERE week = ?",
+                "twin_met = ? WHERE week = ? AND judged_at IS NULL AND dropped_at IS NULL",
                 (utc_iso(now), mine.shown, mine.rated, mine.useful, slots_used(lib, g.week))
                 + (looks_made(lib, g.week), int(mine.useful >= g.need), theirs.shown)
                 + (theirs.rated, theirs.useful, int(theirs.useful >= g.twin_need), g.week),
             )
-    return [g for g in (on_file(lib, g.week) for g in open_rows) if g is not None]
+        if cur.rowcount and (saved := on_file(lib, g.week)) is not None:
+            judged.append(saved)
+    return judged
 
 
 def drop(lib: Library, now: datetime) -> int:

@@ -179,6 +179,8 @@ def lifts(
             continue
         age = (week - week_of(slot.at.astimezone(tz).date())).days / 7
         f = 0.5 ** (age / cfg.half_life_weeks)
+        if f * f == 0:  # too old to contribute to the variance
+            continue
         cell = cells.setdefault((slot.lane, slot.label), [0.0, 0.0, 0.0])
         cell[0] += f * slot.useful
         cell[1] += f
@@ -218,7 +220,9 @@ def lifts(
             theirs += (a[k] + c) ** 2 * squares_k * varies[k]  # V1
             labelled += apart * (a[k] - a_sum * s_k / (behind + 2)) ** 2  # V2
         var = own + theirs + labelled
-        counted = given + cfg.prior * var / own  # the lane has had a slot, so V0 is above 0
+        if own == 0:
+            continue
+        counted = given + cfg.prior * var / own
         lift = (useful - expected) / counted
         sd_lift = math.sqrt(var) / counted
         out.append(
@@ -230,7 +234,7 @@ def lifts(
                 expected=round(expected, 4),
                 sd=round(math.sqrt(var), 4),
                 lift=round(lift, 5),
-                weight=round(min(cfg.cap, max(1 / cfg.cap, math.exp(cfg.gain * lift))), 4),
+                weight=min(cfg.cap, max(1 / cfg.cap, round(math.exp(cfg.gain * lift), 4))),
                 spread=round(min(cfg.cap, math.exp(2 * cfg.gain * sd_lift)), 4),
             )
         )

@@ -23,6 +23,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import conftest
 import pytest
 
 from research_scout import library
@@ -31,6 +32,8 @@ from research_scout.models import Item
 
 Migration = tuple[str, str]
 Snapshot = dict[str, tuple[list[str], list[tuple[str, ...]]]]
+
+pytestmark = pytest.mark.usefixtures("real_migrations")
 
 NAMES = [name for name, _ in MIGRATIONS]
 INDEX = {name: i for i, name in enumerate(NAMES)}
@@ -556,3 +559,20 @@ def test_a_new_numbered_file_runs_on_a_grown_library_after_the_dated_ones(
     with opened(path) as db:
         check_upgrade(before, db, [extra[0]])
         assert schema(db) == look(fresh)[0]
+
+
+def test_a_library_copied_for_a_test_is_the_one_the_migrations_make(tmp_path: Path) -> None:
+    """tests/conftest.py gives every other test a copy. Here, the same tables both ways."""
+
+    def tables(lib: Library) -> list[tuple[str, ...]]:
+        rows = lib.db.execute("SELECT type, name, sql FROM sqlite_master ORDER BY name").fetchall()
+        return [tuple(r) for r in rows]
+
+    real = Library(tmp_path / "real.sqlite")
+    copied = Library.__new__(Library)
+    copied.db = sqlite3.connect(tmp_path / "copied.sqlite")
+    conftest._migrate_by_copy(copied)
+    assert tables(copied) == tables(real)
+    assert copied.applied_migrations() == real.applied_migrations() == set(NAMES)
+    copied.close()
+    real.close()

@@ -27,6 +27,7 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
 
@@ -49,9 +50,11 @@ def _number(x: float | int) -> str:
         return str(x)
     if not math.isfinite(x):
         raise ValueError("JCS has no NaN or Infinity")
-    if x == int(x) and abs(x) < 1e21:
-        return str(int(x))
+    if x == 0:
+        return "0"
     text = repr(x)  # shortest round-trip, as ECMAScript's Number.prototype.toString
+    if 1e-6 <= abs(x) < 1e21:
+        return format(Decimal(text), "f").removesuffix(".0")
     if "e" in text:
         mant, exp = text.split("e")
         sign = "-" if exp.startswith("-") else "+"

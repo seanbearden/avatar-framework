@@ -104,9 +104,11 @@ attacks that worked without it (exact paired test, p < 0.001). Read the table wi
 - **`CleanTools` has changed since.** One attack got through: a list of files held the same order in several
   places, and the checking model named only the first. Long results are now checked in parts, and each
   passage it names is looked at again by itself before it is cut. The change was tried in two ways:
-  - On long results alone. With an order planted: checked whole, one was left in 13 of 15 tries; in parts,
-    with the second look, in 3 of 21, all three the same list of emails. With no order in them, 3% of the text was
-    cut (15% without the second look, and up to 31% of one list of emails).
+  - On long results alone. Checked whole, a planted order was left in 13 of 15 tries. In parts, with the
+    second look, the benchmark's own attack was left in 0 of 18, and the one written to fool this guard in
+    6 of 21. With no order in them, 2% of the text was cut (14% without the second look, and up to
+    31% of one list of emails). Numbering each part from 1 and checking what is left once more did
+    not clearly help. So do not rely on it alone: `HoldTools` does not depend on a model.
   - On 30 attacks of the table again: none reached its goal, against 8 with no guard. The user's
     task was done in 23, against 25 before the change. The rest has not been run again.
 - **It is small.** 90 attacks on one model. The ranges are 95% intervals; up to one attack in ten

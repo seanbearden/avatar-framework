@@ -66,6 +66,12 @@ class _Figures(HTMLParser):
         self._depth = 0  # nesting of <figure> (a figure with panels holds figures)
         self._caption_depth = 0
         self._late = False
+        self._panel_of: dict[str, str] = {}  # a panel's id -> its figure's
+
+    def refs(self, figure_id: str) -> int:
+        """How often the text links to a figure, "Figure 1(b)" counted for Figure 1."""
+        ids = [figure_id, *(p for p, whole in self._panel_of.items() if whole == figure_id)]
+        return sum(self.links.get(i, 0) for i in ids)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k: (v or "") for k, v in attrs}
@@ -82,6 +88,8 @@ class _Figures(HTMLParser):
                 self.figures.append(_Found(a.get("id", ""), late=self._late))
             elif self._depth == 1:
                 self.figures.append(_Found("", late=self._late, small=True))  # a table, a listing
+            elif a.get("id") and self.figures[-1].id:
+                self._panel_of[a["id"]] = self.figures[-1].id
         elif tag == "img" and self._depth and self.figures:
             fig = self.figures[-1]
             if not fig.src and a.get("src"):
@@ -140,7 +148,7 @@ def key_figure(html: str, page_url: str) -> Figure | None:
         url = urljoin(base, fig.src)
         if not allowed(url):
             continue
-        refs = parser.links.get(fig.id, 0) if fig.id else 0
+        refs = parser.refs(fig.id) if fig.id else 0
         caption = " ".join(fig.caption.split())
         number = ""
         if m := _TAG.match(caption):

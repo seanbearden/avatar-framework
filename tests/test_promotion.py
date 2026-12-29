@@ -155,3 +155,29 @@ def test_the_simulation_does_the_modules_arithmetic() -> None:
         assert promote.lower_end(diffs.tolist(), 0.005) == pytest.approx(
             sim.lower_end(diffs, 0.005)
         )
+
+
+def test_the_interval_holds_the_measured_difference(lib: Library, interests: InterestModel) -> None:
+    """Ten useful and ten not, just enough: the old model is a little better than chance, the new
+    one is perfect."""
+    ids = rate(lib, 0, 20)
+    score(lib, promote.triage_version(OLD, interests), noisy(ids, 0.2, 1))
+    score(lib, promote.triage_version(NEW, interests), sharp(ids))
+    v = promote.verdict(lib, interests, OLD, NEW)
+    assert v.decision != "no_verdict"
+    assert v.auc_champion is not None and v.auc_challenger == 1.0 and 0.5 < v.auc_champion < 1.0
+    assert v.diff_lo is not None and v.diff_hi is not None
+    assert 0 <= v.diff_lo < v.auc_challenger - v.auc_champion < v.diff_hi < 0.6
+    back = promote.verdict(lib, interests, NEW, OLD)  # the other way round, the signs turn
+    assert back.diff_hi is not None and back.diff_hi <= 0 and back.decision == "keep"
+
+
+def test_the_first_pass_over_a_rewrite_reads_every_item(
+    lib: Library, interests: InterestModel
+) -> None:
+    ids = rate(lib, 0, 30)
+    score(lib, promote.triage_version(OLD, interests), noisy(ids, 0.0, 1))
+    score(lib, promote.triage_version(NEW, interests), sharp(ids))
+    assert promote.verdict(lib, interests, OLD, NEW).n_useful == 10
+    every = promote.verdict(lib, interests, OLD, NEW, screen=True)
+    assert (every.n_useful, every.n_not_useful) == (15, 15) and every.gate_lo is None

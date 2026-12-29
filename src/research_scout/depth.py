@@ -175,9 +175,9 @@ def one_minute(item: Item, vet: dict[str, Any], triage: dict[str, Any], *, link:
             )
             if isinstance(vet.get(key), int | float)
         )
-        lines.append(f"Vetted from {basis(vet.get('evidence'))}; nothing was run.")
+        last = f"Vetted from {basis(vet.get('evidence'))}; nothing was run."
         if scores:
-            lines.append(f"The vetter's scores: {scores}.")
+            last += f"\nThe vetter's scores: {scores}."
     else:
         if hook := _line(triage.get("hook"), 200):
             lines += [hook, ""]
@@ -186,21 +186,22 @@ def one_minute(item: Item, vet: dict[str, Any], triage: dict[str, Any], *, link:
             lines += ["From its abstract", abstract + more, ""]
         if reason := _line(triage.get("reason"), 400):
             lines += [f"Why triage kept it: {reason}", ""]
-        lines.append("No vetter has read this one. Everything above is the authors' own account.")
-    body = "\n".join(lines).strip()
-    tail = f"\n\n{item.url}" if link else ""
-    return body[: MAX_ONE_CHARS - len(tail)] + tail
+        last = "No vetter has read this one. Everything above is the authors' own account."
+    # What the label rests on is said even when the rest is too long for a minute.
+    tail = f"\n\n{last}" + (f"\n\n{item.url}" if link else "")
+    return _cut("\n".join(lines).strip(), MAX_ONE_CHARS - len(tail)) + tail
+
+
+def _cut(text: str, room: int) -> str:
+    """`text` in at most `room` characters, cut after a whole word."""
+    return text if len(text) <= room else text[: room - 1].rsplit(None, 1)[0] + " …"
 
 
 def five_minutes(item: Item, brief: str, *, link: bool) -> str:
     """The 5-minute rung: the brief (briefs.py) under the title, cut to one message."""
     head = f"{_line(item.title, 200)}\nA brief from the paper's text, written by a model.\n\n"
     tail = f"\n\n{item.url}" if link else ""
-    room = MAX_FIVE_CHARS - len(head) - len(tail)
-    body = brief.strip()
-    if len(body) > room:
-        body = body[: room - 2].rsplit(" ", 1)[0] + " …"
-    return head + body + tail
+    return head + _cut(brief.strip(), MAX_FIVE_CHARS - len(head) - len(tail)) + tail
 
 
 def brief_for(lib: Library, item_id: str) -> str:

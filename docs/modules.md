@@ -84,6 +84,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/judges/vet.py`](../src/research_scout/judges/vet.py) | Vetting judge: a stronger model takes a second, sceptical look at what triage escalated. |
 | [`research_scout/ledger.py`](../src/research_scout/ledger.py) | Cost ledger with hard stops checked *before* each paid call. |
 | [`research_scout/library.py`](../src/research_scout/library.py) | The library: everything the scout has seen and every judgement made about it. |
+| [`research_scout/line_quality.py`](../src/research_scout/line_quality.py) | Records how steady the home connection is, once a second (docs/line-quality.md). |
 | [`research_scout/migrations/__init__.py`](../src/research_scout/migrations/__init__.py) | Schema migrations for the library, one SQL file each. |
 | [`research_scout/mirror.py`](../src/research_scout/mirror.py) | A read-only copy of the library in BigQuery, refreshed after every scheduled run. |
 | [`research_scout/modelconfig.py`](../src/research_scout/modelconfig.py) | Model configuration (config/models.yaml) and the chat-model factory. |

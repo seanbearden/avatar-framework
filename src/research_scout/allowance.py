@@ -232,7 +232,14 @@ def spent(lib: Library, a: Allowance) -> float:
     r = lib.db.execute(
         "SELECT COALESCE(SUM(usd), 0) AS usd FROM earned_looks WHERE allowance_id = ?", (a.id,)
     ).fetchone()
-    return float(r["usd"])
+    # Looks a stopped job paid for and never wrote down (look_starts): their calls are in costs.
+    cut = lib.db.execute(
+        "SELECT COALESCE(SUM(c.usd), 0) AS usd FROM look_starts s JOIN costs c "
+        "ON c.id > s.cost_from AND c.run_id = s.run_id AND c.item_id = s.item_id "
+        "WHERE s.allowance_id = ?",
+        (a.id,),
+    ).fetchone()
+    return float(r["usd"]) + float(cut["usd"])
 
 
 def share_gone(a: Allowance, now: datetime) -> float:
@@ -465,10 +472,19 @@ def spend(
         }
         before = vet.ledger.job_spent
         j = None
+        with lib.db:  # saved before the call: a job stopped mid-look still owes what it paid
+            start = lib.db.execute(
+                "INSERT INTO look_starts (allowance_id, run_id, item_id, cost_from) "
+                "VALUES (?,?,?,(SELECT COALESCE(MAX(id), 0) FROM costs))",
+                (a.id, run_id, item.id),
+            ).lastrowid
         try:
             with vet.ledger.within(left):
                 j = vet.judge(item, interests)
         except BudgetExceeded as exc:
+            if vet.ledger.job_spent == before:  # refused before any call: nothing was paid
+                with lib.db:
+                    lib.db.execute("DELETE FROM look_starts WHERE id = ?", (start,))
             # Out here the purse is gone, so this is the room the caps alone leave. A cap
             # that refuses is written down as one; an allowance that is used up is not.
             if left < vet.ledger.headroom():
@@ -492,6 +508,7 @@ def spend(
         # The charge and the verdict are one commit: a run killed between two would leave a paid
         # look that the allowance never sees, of an item that is not looked at again.
         with lib.db:
+            lib.db.execute("DELETE FROM look_starts WHERE id = ?", (start,))
             lib.db.execute(
                 "INSERT INTO earned_looks (allowance_id, looked_at, run_id, item_id, lane, worth, "
                 "lane_looks, lane_passed, lane_cards, lane_useful, triage_score, outcome, "

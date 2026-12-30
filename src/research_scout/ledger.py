@@ -315,6 +315,49 @@ class Ledger:
         self.job_spent += usd - float(was[2])
         return usd
 
+    def cancel(self, row: int) -> None:
+        """Take back a reserved call that certainly cost nothing (refused before it ran)."""
+        db = self.library.db
+        was = db.execute("SELECT usd FROM costs WHERE id=?", (row,)).fetchone()
+        if was is None:
+            return
+        with db:
+            db.execute("DELETE FROM costs WHERE id=?", (row,))
+        self.job_spent -= float(was[0])
+
+    @contextmanager
+    def reserved(
+        self,
+        *,
+        model: str,
+        input_tokens: int,
+        max_tokens: int,
+        purpose: str,
+        item_id: str | None = None,
+    ) -> Iterator[int]:
+        """Like `paid`, for a job that can be stopped mid-call: the worst case is in the books
+        before the call starts and stays there if the job dies. The caller settles the row it
+        is given with what a good answer cost. A useless answer is settled here at its true
+        size when that is known; a call that never ran is taken back."""
+        self.authorize_tokens(model, input_tokens, max_tokens)
+        row = self.reserve(
+            model=model,
+            input_tokens=input_tokens,
+            max_tokens=max_tokens,
+            purpose=purpose,
+            item_id=item_id,
+        )
+        try:
+            yield row
+        except Exception as exc:
+            if isinstance(exc, Unusable):
+                self.settle(
+                    row, model=model, input_tokens=exc.input_tokens, output_tokens=exc.output_tokens
+                )
+            elif not was_paid(exc):
+                self.cancel(row)
+            raise
+
 
 def spent_this_month(lib: Library, purpose: str, now: datetime) -> float:
     """What the calls made for one purpose have cost since the first of the month, Eastern."""

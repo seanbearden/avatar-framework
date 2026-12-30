@@ -49,7 +49,7 @@ TURNS: dict[str, tuple[float, float]] = {
     "notebook": (600.0, 120.0),
     "vision": (600.0, 30.0),
     "peers": (600.0, 120.0),
-    "interview": (300.0, 60.0),
+    "interview": (600.0, 60.0),
     "workshop": (3600.0, 300.0),
     "skills": (3600.0, 300.0),
     "follow": (900.0, 120.0),

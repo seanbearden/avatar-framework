@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .allowance import AllowanceConfig
 from .held import HeldConfig
+from .peer_controls import ControlPage
 from .read_more import ReadMoreConfig
 from .settings import load_yaml, validated
 
@@ -94,6 +95,7 @@ class VettingConfig(ModelSpec):
     # on top of max_items_per_run, oldest first. Without this they almost never reach the
     # vetter: few of them out-score a day's papers on keywords, so they sat "not checked yet".
     peer_items_per_run: int = Field(default=25, ge=0, le=100)
+    peer_controls: list[ControlPage] = Field(default_factory=list)
     # A model to try against `model` on rated items, a few per run (see promote.py). Off while
     # the name is empty or the count is zero.
     challenger: str = ""
@@ -241,6 +243,7 @@ def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
         min_triage_score=v.min_triage_score,
         explore_items=v.explore_items,
         peer_items=v.peer_items_per_run,
+        peer_controls=v.peer_controls if v.fetch_peer_pages else None,
         detail_fn=(
             DetailFetcher(readmes=v.fetch_readme, papers=v.fetch_papers, pages=v.fetch_peer_pages)
             if v.fetch_readme or v.fetch_papers or v.fetch_peer_pages

@@ -57,6 +57,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/cloud.py`](../src/research_scout/cloud.py) | Cloud persistence for the library: one SQLite file in a Cloud Storage bucket. |
 | [`research_scout/cloud_alerts.py`](../src/research_scout/cloud_alerts.py) | Google Cloud's own alerts, told by the avatar instead of by email (docs/cloud-alerts.md). |
 | [`research_scout/collector_summary.py`](../src/research_scout/collector_summary.py) | What is waiting in the collector branch, for its draft pull request into main. |
+| [`research_scout/dates.py`](../src/research_scout/dates.py) | The dates beside a find: when it was found, when its text was last fetched, how old it is. |
 | [`research_scout/depth.py`](../src/research_scout/depth.py) | The ladder: from a one-line hook down to the source, one tap a rung, and how far he went. |
 | [`research_scout/details.py`](../src/research_scout/details.py) | Extra evidence for vetting, fetched only for the few items that are escalated. |
 | [`research_scout/errtext.py`](../src/research_scout/errtext.py) | Error text that is safe to log, store and show. |
@@ -92,6 +93,8 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/outside.py`](../src/research_scout/outside.py) | The watcher outside Google: decides when the avatar moves to AWS, and when it comes back. |
 | [`research_scout/pace.py`](../src/research_scout/pace.py) | A lane that has had nothing for the owner in two weeks slows down to once a week. |
 | [`research_scout/papers.py`](../src/research_scout/papers.py) | Full text of an arXiv paper, cut down to the parts a sceptical reader needs. |
+| [`research_scout/peer_checks.py`](../src/research_scout/peer_checks.py) | Interpret the same vetter verdicts for peer links and independent controls. |
+| [`research_scout/peer_controls.py`](../src/research_scout/peer_controls.py) | A fixed, independent sample for the peer vetter (docs/peers.md). |
 | [`research_scout/peers_a2a.py`](../src/research_scout/peers_a2a.py) | A2A v1.0 messages and cards through the official SDK's types (a2a-sdk, Linux Foundation, Apache-2.0). |
 | [`research_scout/pipeline.py`](../src/research_scout/pipeline.py) | The scout run as a LangGraph graph. |
 | [`research_scout/promote.py`](../src/research_scout/promote.py) | Champion against challenger: a new triage model is promoted only on the owner's ratings. |

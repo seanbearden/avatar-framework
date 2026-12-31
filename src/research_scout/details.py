@@ -52,6 +52,8 @@ USER_AGENT = "research-scout/0.1"
 PEERS = "peers"  # peers.SOURCE; not imported, so this module loads without the peers lane
 FEEDS = "feeds"
 SCOUTING = "scouting"
+# What a scouting find says of a page that carries no date (sources/scouting.py).
+NO_DATE = "It gives no date."
 
 
 _GITHUB_REPO = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")

@@ -25,8 +25,9 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from . import allowance
+from . import allowance, peer_controls
 from .caps import PEERS_MAX_TRIAGE_PER_PEER_PER_RUN, PEERS_MAX_VET_PER_PEER_PER_RUN
+from .dates import note_read
 from .details import MISSING, SCOUTING, kind_of
 from .errtext import error_text
 from .failkind import failed_as
@@ -39,6 +40,7 @@ from .judges.vet import VetJudge
 from .ledger import BudgetExceeded
 from .library import Library, Waiting
 from .models import Item
+from .peer_checks import vet_check_state
 from .quotas import fair_share
 from .read_more import PURPOSE as READ_MORE
 from .read_more import read_the_rest, reading_more
@@ -420,8 +422,18 @@ def _vetting_picks(
     # comes off them, so a scout run started by hand between two nightly ones adds the new
     # items to the library without paying for a second day of vetting.
     used: dict[str, int] = {}
+    used_controls = 0
     if vet.slot_hours > 0:
-        used = library.vetted_since(vet.name, vet.clock() - timedelta(hours=vet.slot_hours))
+        since = vet.clock() - timedelta(hours=vet.slot_hours)
+        used = library.vetted_since(vet.name, since)
+        used_controls = peer_controls.slots_used(library, since)
+    peer_slots = max(0, getattr(vet, "peer_items", 0) - used.get("peer", 0) - used_controls)
+    control_pages = getattr(vet, "peer_controls", [])
+    control = (
+        peer_controls.due(library, control_pages, vet.clock())
+        if peer_slots and control_pages
+        else None
+    )
     max_items = max(0, vet.max_items - used.get("threshold", 0))
     found_scouting = library.brought_by(SCOUTING)
     scouted = [i for i in ranked if i.id in found_scouting and not last(i)]
@@ -437,7 +449,7 @@ def _vetting_picks(
     peers = fair_share(
         peers,
         _sender(library, peers),
-        max(0, getattr(vet, "peer_items", 0) - used.get("peer", 0)),
+        peer_slots - int(control is not None),
         PEERS_MAX_VET_PER_PEER_PER_RUN,
     )
     taken |= {i.id for i in peers}
@@ -453,6 +465,8 @@ def _vetting_picks(
         + [(whole[i.id], scores[i.id], "peer") for i in peers]
         + [(whole[i.id], scores[i.id], "exploration") for i in explore]
     )
+    if control is not None:
+        picks.append((control.item(vet.clock()), 0.0, "peer-control"))
     return picks, [(whole[i.id], scores[i.id], "threshold") for i in spare]
 
 
@@ -469,6 +483,7 @@ def select_for_vetting(
     score, best first, up to `vet.peer_items`; the avatar tells those agents which of their links
     held up, and the owner sees
     the same in the digest, so every one of them gets a real check. Reason
+    "peer-control": an independent page using one of those peer slots, when due. Reason
     "exploration": a few items drawn at random from below the bar. Without those we would only
     ever learn what the vetter thinks of items triage liked, and could never tell whether the
     bar is too high.
@@ -512,6 +527,9 @@ def run_vetting(
     queue, spare = _vetting_picks(library, vet, triage, interests, run_id)
     while queue:
         item, from_score, reason = queue.pop(0)
+        control = reason == "peer-control"
+        if control and not peer_controls.claim(library, item.url, vet.clock()):
+            continue
         log: dict[str, Any] = {
             "run_id": run_id,
             "item_id": item.id,
@@ -523,6 +541,11 @@ def run_vetting(
             "reason": reason,
         }
         detail = fetch_evidence(vet, item)
+        if control and kind_of(detail) in MISSING:
+            peer_controls.result(library, item.url, "unread")
+            continue
+        if not control:  # a control page is never one of the library's finds
+            note_read(library, item, detail, datetime.now(UTC))
         if (
             kind_of(detail) in MISSING
             and library.evidence_waits(item.id, log["to_version"]) < EVIDENCE_WAITS
@@ -537,11 +560,13 @@ def run_vetting(
         try:
             j = vet.judge(item, interests, detail=detail)
         except BudgetExceeded as exc:
-            library.add_escalation(**log, outcome="refused_budget")
+            if not control:
+                library.add_escalation(**log, outcome="refused_budget")
             out["stopped"] = f"budget: {exc}"
             break
         except JudgeError as exc:
-            library.add_escalation(**log, outcome=failed_as(exc))
+            if not control:
+                library.add_escalation(**log, outcome=failed_as(exc))
             out["skipped"] += 1
             streak += 1
             if streak >= MAX_CONSECUTIVE_ERRORS:
@@ -549,6 +574,11 @@ def run_vetting(
                 break
             continue
         streak = 0
+        if control:
+            state = vet_check_state(j.payload)
+            peer_controls.result(library, item.url, state)
+            out["peer_control"] = state
+            continue
         j.payload["escalated_for"] = reason
         library.add_judgement(j, run_id)
         verdict = str(j.payload["verdict"])

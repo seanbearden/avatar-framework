@@ -233,7 +233,46 @@ class Library:
                 "changed) VALUES (?,?,?,?,?,?,?)",
                 (item.id, item.source, run_id, now, h, int(is_new), int(changed)),
             )
+            # The source itself was read, unless this only points at something: another source's
+            # copy of a known item, a link another agent sent, a scouting round's note on a page.
+            if not (item.source == "peers" or item.id.startswith("scouting:")) and (
+                is_new or not pointer
+            ):
+                pushed = str(item.extra.get("pushed_at") or "")[:10] or None
+                self._fetched(item.id, now, updated=pushed, changed=changed)
         return is_new, changed
+
+    def note_fetch(self, item_id: str, at: str, *, kind: str, mark: str) -> None:
+        """The item's evidence was fetched (dates.py). Other words than the last fetch of the same
+        kind brought are a change; the first fetch has nothing to be compared with."""
+        with self.db:
+            prev = self.db.execute(
+                "SELECT kind, mark FROM item_fetches WHERE item_id=?", (item_id,)
+            ).fetchone()
+            changed = prev is not None and prev["kind"] == kind and prev["mark"] != mark
+            self._fetched(item_id, at, changed=changed, kind=kind, mark=mark)
+
+    def _fetched(
+        self,
+        item_id: str,
+        at: str,
+        *,
+        updated: str | None = None,
+        changed: bool = False,
+        kind: str = "",
+        mark: str = "",
+    ) -> None:
+        """Part of the caller's transaction."""
+        self.db.execute(
+            "INSERT INTO item_fetches (item_id, fetched_at, updated, changed_at, kind, mark) "
+            "VALUES (?,?,?,?,?,?) ON CONFLICT(item_id) DO UPDATE SET "
+            "fetched_at = MAX(fetched_at, excluded.fetched_at), "
+            "updated = COALESCE(excluded.updated, updated), "
+            "changed_at = COALESCE(excluded.changed_at, changed_at), "
+            "kind = CASE WHEN excluded.mark = '' THEN kind ELSE excluded.kind END, "
+            "mark = CASE WHEN excluded.mark = '' THEN mark ELSE excluded.mark END",
+            (item_id, at, updated, at if changed else None, kind, mark),
+        )
 
     @staticmethod
     def _item(row: sqlite3.Row) -> Item:

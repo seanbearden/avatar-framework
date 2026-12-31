@@ -50,6 +50,7 @@ from ..details import MISSING, SCOUTING, fingerprint, kind_of, sketch
 from ..interests import InterestModel
 from ..ledger import BudgetExceeded, Ledger, billable, estimate_tokens
 from ..models import Item, Judgement
+from ..peer_controls import ControlPage
 from . import house_rules
 from .triage import JudgeError, fence_note
 
@@ -323,6 +324,7 @@ class VetJudge:
         min_triage_score: float = 0.1,
         explore_items: int = 1,
         peer_items: int = 25,
+        peer_controls: list[ControlPage] | None = None,
         detail_fn: Callable[[Item], str] | None = None,
         record_fn: Callable[[Item], str] | None = None,
         structured_method: str | None = "json_schema",
@@ -338,6 +340,7 @@ class VetJudge:
         self.min_triage_score = min_triage_score
         self.explore_items = explore_items
         self.peer_items = peer_items
+        self.peer_controls = list(peer_controls or ())
         self.detail_fn = detail_fn
         self.record_fn = record_fn
         self.held = held  # held.HeldConfig: how the pile of "hold" verdicts is worked

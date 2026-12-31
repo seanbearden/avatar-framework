@@ -29,7 +29,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..details import REPO_URL, readme_start
+from ..details import NO_DATE, REPO_URL, readme_start
 from ..errtext import error_text
 from ..interests import InterestModel
 from ..models import Item
@@ -75,7 +75,7 @@ def load_finds(path: Path) -> Finds:
 
 
 def _page(find: Find, found_on: date) -> Item:
-    dated = "" if find.published else " It gives no date."
+    dated = "" if find.published else f" {NO_DATE}"
     return Item(
         id=find.id,
         source=NAME,

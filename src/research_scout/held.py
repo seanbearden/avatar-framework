@@ -50,6 +50,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .clock import utc_iso
+from .dates import note_read
 from .details import UNREAD, basis, fingerprint, kind_of, overlap, sketch, still_there
 from .failkind import failed_as
 from .interests import InterestModel
@@ -453,6 +454,7 @@ def work_held(
                 detail = vet.detail_fn(item)
             except Exception:  # noqa: BLE001 - a failed fetch is a missed look, not an error
                 detail = ""
+        note_read(lib, item, detail, now)
         out["checked"] += 1
         change, adopt = what_changed(row, detail)
         # On its last day a fetch that fails is still not news: it says nothing about whether

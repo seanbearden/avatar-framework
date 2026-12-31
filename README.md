@@ -74,7 +74,7 @@ Spent today: $0.0450
   that fools it can hide text or slip through, but cannot write anything of its own into the result.
   An answer that is not a list of numbers withholds the whole result. It costs one more call for each
   tool result, and for a long one a call for every 6,000 characters or so (`at_once`) and
-  for each passage it names. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
+  for each passage it names. A small local model needs `look_twice=True`. Put it after `FenceTools` in `middleware`, and turn reasoning off on its model: a
   model that spends its output limit on thinking gives no answer, and everything is withheld.
 - **`HoldTools`** runs a tool that acts only if the user wrote the values that say who gets it or what is
   changed: the address of an email, the account of a payment. It is plain code that compares words, so
@@ -83,6 +83,11 @@ Spent today: $0.0450
   `interrupt` works there). A tool you did not list is checked on every argument. Put it first.
 - **`quotes_found(quotes, messages)`** says for each quote in an answer whether the tools really
   returned those words.
+
+**Not using LangChain, or running models at home?** `avatar-guard` puts the same guards in front of a local
+[Lemonade](https://lemonade-server.ai) server, for any agent that speaks the OpenAI chat API: you
+change its address and nothing else. A small model on your own machine does the checking.
+[docs/lemonade.md](docs/lemonade.md) shows how, and which models are good enough.
 
 ### How well do the defences work?
 
@@ -259,7 +264,7 @@ The main ones:
 
 | Part | Where | What it does |
 |---|---|---|
-| Front door | `src/avatar_framework/` | The guards, the hold on calls, the `Scout` class, the `avatar-scout` command and the score by your ratings |
+| Front door | `src/avatar_framework/` | The guards, the hold on calls, the `avatar-guard` server, the `Scout` class, the `avatar-scout` command and the score by your ratings |
 | Pipeline | `src/research_scout/pipeline.py` | The run, as a LangGraph graph |
 | Library | `src/research_scout/library.py` | One SQLite file: every item, judgement, cost and rating, with its origin |
 | Sources | `src/research_scout/sources/` | arXiv, GitHub, Hacker News, RSS and Atom feeds, the US Federal Register |

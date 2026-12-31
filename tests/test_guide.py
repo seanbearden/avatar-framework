@@ -20,7 +20,9 @@ def test_the_guides_code_runs_in_order(capsys: pytest.CaptureFixture[str]) -> No
     assert "A tide gauge you can build" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["README.md", "docs/guide.md", "docs/modules.md"])
+@pytest.mark.parametrize(
+    "name", ["README.md", "docs/guide.md", "docs/lemonade.md", "docs/modules.md"]
+)
 def test_links_lead_to_files_that_were_published(name: str) -> None:
     page = ROOT / name
     links = re.findall(r"\]\((?!https?://)([^)#]+)", page.read_text(encoding="utf-8"))

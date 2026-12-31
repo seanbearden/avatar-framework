@@ -163,7 +163,7 @@ class Ledger:
     def _spent(self) -> tuple[float, float]:
         day, month = day_and_month(self.now)
         end = self.now + timedelta(days=1)
-        return self.library.spent_between(day, end), self.library.spent_between(month, end)
+        return self.library.capped_between(day, end), self.library.capped_between(month, end)
 
     def headroom(self) -> float:
         day, month = self._spent()

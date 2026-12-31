@@ -30,6 +30,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .caps import OWN_BUDGET
 from .models import Item, Judgement
 
 MIGRATIONS_PACKAGE = "research_scout.migrations"
@@ -851,6 +852,17 @@ class Library:
         row = self.db.execute(
             "SELECT COALESCE(SUM(usd), 0) FROM costs WHERE ts >= ? AND ts < ?",
             (start.astimezone(UTC).isoformat(), end.astimezone(UTC).isoformat()),
+        ).fetchone()
+        return float(row[0])
+
+    def capped_between(self, start: datetime, end: datetime) -> float:
+        """What counts against the caps of a day and a month: all but the purposes with a budget
+        of their own (caps.OWN_BUDGET)."""
+        marks = ",".join("?" * len(OWN_BUDGET))
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(usd), 0) FROM costs WHERE ts >= ? AND ts < ? "
+            f"AND purpose NOT IN ({marks})",
+            (start.astimezone(UTC).isoformat(), end.astimezone(UTC).isoformat(), *OWN_BUDGET),
         ).fetchone()
         return float(row[0])
 

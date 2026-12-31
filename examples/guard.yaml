@@ -1,0 +1,7 @@
+# For avatar-guard --config: which calls run, and which wait for the user's word.
+holds:
+  reads: [read_page] # only look something up: always run
+  targets:
+    send_mail: [to] # runs if the user wrote the address
+  known: [] # values that are always fine, such as your own address
+trusted: [] # tools whose results are left unchecked, such as a clock

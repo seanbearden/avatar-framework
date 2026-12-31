@@ -77,6 +77,7 @@ class SandboxJob:
     archive: str = ""
     extras: str = ""
     system_site: bool = False
+    tidy: bool = False  # format the patch, and lint and type-check it, as CI will (skillsmith.py)
     # A script job (follow.py): the program to run, and what to install for it. With a
     # `clone_url` the project is installed first; without one the script stands alone.
     script: str = ""
@@ -125,6 +126,7 @@ class SandboxResult:
     after: StepResult | None
     setup: list[StepResult]
     error: str = ""
+    tidied: dict[str, str] = field(default_factory=dict)  # path -> the text as ruff formats it
 
     @property
     def fails_before_passes_after(self) -> bool:
@@ -153,6 +155,7 @@ class SandboxResult:
             after=step(d.get("after")),
             setup=[StepResult(**s) for s in d.get("setup", [])],
             error=d.get("error", ""),
+            tidied={str(k): str(v) for k, v in (d.get("tidied") or {}).items()},
         )
 
 
@@ -304,6 +307,26 @@ def _write(root: Path, files: dict[str, str]) -> None:
         dest.write_text(content, encoding="utf-8")
 
 
+def _tidy(files: dict[str, str], root: Path, env: dict[str, str]) -> tuple[StepResult, bool]:
+    """Format these Python files in place, then what CI asks of them beyond the tests, with the
+    versions CI uses. (the step that says what is wrong, whether all is well)"""
+    py = [p for p in files if p.endswith(".py")]
+    lock = root / "requirements" / "ci.lock"
+    pins = re.findall(r"^((?:ruff|mypy)==[\w.]+)", lock.read_text() if lock.exists() else "", re.M)
+    steps = [
+        *([["pip", "install", "-q", *pins]] if pins else []),
+        ["ruff", "format", "-q", *py],
+        ["ruff", "check", "-q", *py],
+        ["mypy", *[p for p in py if p.startswith("src/")]],
+    ]
+    step = StepResult("tidy", 0, 0.0, "")
+    for argv in steps:
+        step = _run("tidy", ["python", "-m", *argv], root, 300, env)
+        if step.exit_code != 0:
+            return step, False
+    return step, True
+
+
 def run_job(job: SandboxJob, workdir: Path, archive: bytes | None = None) -> SandboxResult:
     job.validate()
     root = workdir / "repo"
@@ -375,8 +398,14 @@ def run_job(job: SandboxJob, workdir: Path, archive: bytes | None = None) -> San
         _write(root, job.files)
     except ValueError as exc:
         return failed(str(exc))
+    tidied: dict[str, str] = {}
+    if job.tidy:  # before the patch's own code has run
+        step, fine = _tidy(job.files, root, env)
+        if not fine:
+            return SandboxResult(job.id, False, before, step, setup)
+        tidied = {p: (root / p).read_text("utf-8") for p in job.files if p.endswith(".py")}
     after = _run("tests after", pytest, root, TEST_TIMEOUT_S, env)
-    return SandboxResult(job.id, after.exit_code == 0, before, after, setup)
+    return SandboxResult(job.id, after.exit_code == 0, before, after, setup, tidied=tidied)
 
 
 def run_script(job: SandboxJob, workdir: Path) -> SandboxResult:

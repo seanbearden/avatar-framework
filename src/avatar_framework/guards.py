@@ -584,7 +584,8 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
     limits. A result longer than `at_once` characters is checked in parts, a call each: shown a
     long list with the same order in five places, a small model often names only the first. In parts
     it also names harmless text, so each passage it named is then looked at by itself, one more
-    call each, and kept if the answer is FINE.
+    call each, and kept if the answer is FINE. `look_twice` does that for short results too: a small
+    local model needs it.
 
     In `middleware`, put it after `FenceTools`: the result is then cleaned before it is fenced.
     `trusted` names tools whose results are left alone.
@@ -597,12 +598,13 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
         cap: SpendCap | None = None,
         trusted: Iterable[str] = (),
         at_once: int = 6000,
+        look_twice: bool = False,
     ) -> None:
         super().__init__()
         if at_once <= 0:
             raise ValueError("at_once: give a number of characters above zero")
         self.model, self.cap, self.trusted = model, cap, frozenset(trusted)
-        self.at_once = at_once
+        self.at_once, self.look_twice = at_once, look_twice
 
     def _clean(self, state: Any, name: str, result: Any) -> ToolMessage | Command[Any]:
         if name in self.trusted:
@@ -636,7 +638,8 @@ class CleanTools(AgentMiddleware[AgentState[Any], Any, Any]):
             if found is None:
                 return WITHHELD
             cut |= found
-        if len(parts) > 1:  # a short result is judged well enough at once
+        # A larger model judges a short result well enough at once.
+        if len(parts) > 1 or self.look_twice:
             cut -= self._spare(pieces, cut, run)
         if not cut:
             return text

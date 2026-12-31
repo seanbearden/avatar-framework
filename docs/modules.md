@@ -12,6 +12,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`avatar_framework/cli.py`](../src/avatar_framework/cli.py) | avatar-scout init \| run \| finds \| rate \| score: the scout from a terminal, or from cron. |
 | [`avatar_framework/guards.py`](../src/avatar_framework/guards.py) | Guards for any LangChain or Deep Agents agent: a cap in dollars, two against planted orders, and a quote check. |
 | [`avatar_framework/holds.py`](../src/avatar_framework/holds.py) | Holds a tool call that acts on something the user never named. |
+| [`avatar_framework/proxy.py`](../src/avatar_framework/proxy.py) | The guards as a local server: any agent that speaks the OpenAI chat API, in any language, by changing its base URL. |
 | [`avatar_framework/quality.py`](../src/avatar_framework/quality.py) | How good the scout is, measured on its owner's ratings. |
 | [`avatar_framework/scout.py`](../src/avatar_framework/scout.py) | A scout in a few lines: what you care about in, the finds worth your time out. |
 

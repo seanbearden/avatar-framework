@@ -113,6 +113,11 @@ MCP_MAX_REQUESTS_PER_MINUTE_ALL = 120
 MCP_MAX_WAITS_PER_MINUTE = 120  # six pages open at once
 MCP_MAX_WAITS_PER_MINUTE_ALL = 240
 
+# Topics that the owner's other Claude projects send over the connector (asked.py, docs/mcp.md). About
+# five cents each at the vetting model's price, inside the caps above, never on top.
+ASKED_MAX_TOPICS_PER_DAY = 5
+ASKED_MAX_USD_PER_RUN = 0.40
+
 # The workshop (docs/workshop.md): pull requests to other people's projects from the avatar's
 # own account. Maintainers' attention is the scarce thing here, so the limits are on how often it
 # asks for that attention as much as on dollars. Config can lower them; only a reviewed commit

@@ -50,7 +50,6 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/attacks.py`](../src/research_scout/attacks.py) | What an attack on an AI agent sounds like, learned from attacks other people recorded. |
 | [`research_scout/bills.py`](../src/research_scout/bills.py) | What Google Cloud and Amazon cost, and where the month is heading (docs/bills.md). |
 | [`research_scout/blobs.py`](../src/research_scout/blobs.py) | What the avatar needs from a bucket, and the two reads every service makes of one. |
-| [`research_scout/boundary.py`](../src/research_scout/boundary.py) | Boundary watch: say so whenever the avatar's limits get wider, whoever widened them. |
 | [`research_scout/brief_fit.py`](../src/research_scout/brief_fit.py) | Fits the brief into a prompt without losing its end. |
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |
 | [`research_scout/card_sign.py`](../src/research_scout/card_sign.py) | Signed A2A Agent Cards (A2A spec section 8.4; docs/ai-security.md). |

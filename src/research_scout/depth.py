@@ -15,7 +15,7 @@ rewarded on: depth reached, never cards opened.
 
 The same buttons carry the two things that are there to make him better and not only better
 informed (predict.py): a statement to put a probability on before the answer is shown, and a
-week after a find he rated useful, one question about it.
+week after a find he rated useful, one question about it, which comes back when he had lost it.
 
 How a tap travels is how a rating travels (ratings.py), and for the same reasons:
 
@@ -103,6 +103,8 @@ class DepthConfig(BaseModel):
     # A week after a find he rated useful: one question about it, at most one a day.
     recall: bool = True
     recall_after_days: float = Field(default=7.0, gt=0.0, le=60.0)
+    # A find he had lost, or had only partly, comes back after some days (predict.py).
+    recall_again: bool = True
     # A card with an animation from the avatar's own lab (labfilm.py): one for each claim the
     # lab has tried, and otherwise one from its standing experiments every `film_every_days`.
     film: bool = True
@@ -448,7 +450,8 @@ def _take_tap(
     recall = record.get("recall")
     if not isinstance(recall, dict) or not recall.get("answer"):
         return Tap("Nothing to recall here")
-    head = f"A week ago you rated this useful:\n{record.get('title', '')}"
+    above = str(recall.get("head") or "A week ago you rated this useful:")
+    head = f"{above}\n{record.get('title', '')}"
     if code == RECALL_SHOW:
         note()
         buttons = [
@@ -462,15 +465,31 @@ def _take_tap(
         )
     note()
     grade = GRADES[code]
+    after = recall.get("after")
+    again = str(after.get(grade) or "") if isinstance(after, dict) else ""
     return Tap(
         f"Noted: {GRADE_WORDS[grade].lower()}",
         "replace",
-        f"{head}\n\n{recall['answer']}\n\nYou said: {GRADE_WORDS[grade].lower()}.",
+        f"{head}\n\n{recall['answer']}\n\nYou said: {GRADE_WORDS[grade].lower()}."
+        + (f" {again}" if again else ""),
         card_keyboard(tid, "hook", record),
     )
 
 
 # ---- the job's side again: taps into the library ------------------------------------------------
+
+
+def _recall_row(lib: Library, item_id: str, tapped: str) -> tuple[str, int | None]:
+    """Which question about a find a tap answers: the last one asked before it. A find keeps its
+    ticket from one asking to the next, so the ticket alone cannot say."""
+    for table in ("recall_repeats", "recalls"):
+        row = lib.db.execute(
+            f"SELECT id FROM {table} WHERE item_id = ? AND asked_at <= ? ORDER BY id DESC LIMIT 1",
+            (item_id, tapped),
+        ).fetchone()
+        if row is not None:
+            return table, int(row["id"])
+    return "recalls", None
 
 
 def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
@@ -518,24 +537,23 @@ def sync_taps(lib: Library, blobs: Blobs | None) -> dict[str, Any] | None:
             outcome = RUNGS[code]
             out["rungs"] += 1
         else:
+            table, row = _recall_row(lib, str(item_id), tapped or "")
             with lib.db:
                 if code == RECALL_SHOW:
                     done = lib.db.execute(
-                        "UPDATE recalls SET shown_at = ? WHERE ticket = ? AND shown_at IS NULL",
-                        (tapped, tid),
+                        f"UPDATE {table} SET shown_at = ? WHERE id = ? AND shown_at IS NULL",
+                        (tapped, row),
                     ).rowcount
                     outcome = "recall shown" if done else "shown before"
                 else:
                     done = lib.db.execute(
-                        "UPDATE recalls SET grade = ?, graded_at = ? WHERE ticket = ? "
+                        f"UPDATE {table} SET grade = ?, graded_at = ? WHERE id = ? "
                         "AND (graded_at IS NULL OR graded_at <= ?)",
-                        (GRADES[code or ""], tapped, tid, tapped),
+                        (GRADES[code or ""], tapped, row, tapped),
                     ).rowcount
                     if done:
                         outcome = "recall graded"
-                    elif lib.db.execute(
-                        "SELECT 1 FROM recalls WHERE ticket = ?", (tid,)
-                    ).fetchone():
+                    elif row is not None:
                         outcome = "older grade"
                     else:
                         outcome = "unknown ticket"
@@ -578,6 +596,24 @@ def prediction_record(lib: Library) -> dict[str, Any]:
     return {"asked": int(asked), "answered": n, "brier": round(total / n, 4) if n else None}
 
 
+def recall_line(lib: Library) -> str:
+    """What he still had of the finds he called useful: a week later, and when one he had lost
+    came back. Two numbers, because the second question is asked only about what he missed."""
+
+    def count(table: str) -> tuple[int, int]:
+        r = lib.db.execute(
+            f"SELECT COUNT(*) AS n, COALESCE(SUM(grade = 'had_it'), 0) AS had FROM {table} "
+            "WHERE grade IS NOT NULL"
+        ).fetchone()
+        return int(r["had"]), int(r["n"])
+
+    (had, n), (back, m) = count("recalls"), count("recall_repeats")
+    if not n:
+        return ""
+    line = f"Of {n} finds you rated useful, you still had {had} when first asked"
+    return line + (f", and {back} of {m} when one you had missed came back." if m else ".")
+
+
 def summary_line(lib: Library, now: datetime, days: float = 7.0) -> str:
     """One line for the digest: how deep he went this week, and his prediction record."""
     deep = reached(lib, now - timedelta(days=days))
@@ -600,4 +636,6 @@ def summary_line(lib: Library, now: datetime, days: float = 7.0) -> str:
             f"Your predictions: {rec['answered']}, mean Brier {rec['brier']:.2f} "
             f"(50% every time scores {COIN:.2f})."
         )
+    if line := recall_line(lib):
+        parts.append(line)
     return " ".join(parts)

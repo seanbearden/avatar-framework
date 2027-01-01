@@ -169,13 +169,21 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+class GivenUp(SystemExit):
+    """A file that came wrong twice. The home's internet has a monthly limit, so it is not fetched again."""
+
+
 def fetch(model: dict[str, Any], folder: Path, *, tries: int = 20, pause: float = 15) -> Path:
     """The file, whole and checked. A broken line goes on where it stopped."""
     path = folder / str(model.get("dir", "")) / str(model["file"])
     if path.exists() and path.stat().st_size == model["bytes"]:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".part")
+    part, wrong = path.with_name(path.name + ".part"), path.with_name(path.name + ".wrong")
+    before = wrong.stat().st_size if wrong.exists() else 0  # a byte for each time
+    gone = f"{model['name']}: the file was not the one expected, twice; it is left out"
+    if before >= 2:
+        raise GivenUp(gone)
     url = f"{HF}/{model['repo']}/resolve/{model['rev']}/{model['file']}"
     for left in range(tries, 0, -1):
         have = part.stat().st_size if part.exists() else 0
@@ -196,6 +204,9 @@ def fetch(model: dict[str, Any], folder: Path, *, tries: int = 20, pause: float 
             time.sleep(pause)
     if part.stat().st_size != model["bytes"] or sha256(part) != model["sha256"]:
         part.unlink()
+        wrong.write_bytes(b"x" * (before + 1))
+        if before:
+            raise GivenUp(gone)
         raise SystemExit(f"{model['name']}: the file is not the one expected; it was deleted")
     part.replace(path)
     return path
@@ -559,7 +570,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.do == "fetch":
         for m in models if a.only else [*models, FOR_HALOGEN]:
             print(f"{m['name']}: {whole(m) / 1e9:.1f} GB", flush=True)
-            fetch_all(m, a.models)
+            try:
+                fetch_all(m, a.models)
+            except GivenUp as exc:  # its test says that it is missing, and the others go on
+                print(exc, flush=True)
         return 0
     if a.do == "halogen":
         models = [FOR_HALOGEN]

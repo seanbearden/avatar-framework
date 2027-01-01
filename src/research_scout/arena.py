@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -57,6 +58,23 @@ PREFIX = "openrouter/"
 FREE_CALL_GAP_S = 3.1
 
 
+class ReadingConfig(BaseModel):
+    """`reading` in config/arena.yaml: what the other free requests of a day do (free_reading.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # The most calls in one run. What OpenRouter says is left today, less the arena's own calls,
+    # is the other limit; the pace (20 a minute) and the length of the run are the third.
+    max_calls_per_run: int = Field(default=850, ge=1, le=1000)
+    window_hours: float = Field(default=48.0, gt=0.0, le=336.0)
+    calls_at_once: int = Field(default=3, ge=1, le=8)
+    # The part of a run's ordinary triage places kept for what the free models liked best.
+    places: float = Field(default=0.5, ge=0.0, le=1.0)
+    # A free score under this earns no place (the vetter's floor in config/models.yaml).
+    min_score: float = Field(default=0.1, ge=0.0, le=1.0)
+
+
 class ArenaConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -84,6 +102,7 @@ class ArenaConfig(BaseModel):
     max_output_tokens: int = Field(default=1500, ge=256, le=8000)
     # Use the vetter's verdicts as stand-in answers while ratings are few.
     proxy_labels: bool = True
+    reading: ReadingConfig = Field(default_factory=ReadingConfig)
     # Paid challengers from other labs through Arena's gateway (gateway.py). Off while either
     # of the first two is zero. The budget is per round and sits inside the global caps.
     paid_challengers: int = Field(default=0, ge=0, le=5)
@@ -219,6 +238,7 @@ class OpenRouterChat:
     """
 
     _last_call = float("-inf")  # shared: the limit is on the account, not on a model
+    _pace = threading.Lock()  # free_reading.py calls from several threads
     _extra: dict[str, Any] = {}  # noqa: RUF012 - replaced per object, never changed in place
     _gap = 0.0
 
@@ -247,10 +267,12 @@ class OpenRouterChat:
 
     def _post(self, body: list[dict[str, str]]) -> httpx.Response:
         if self._gap:
-            wait = OpenRouterChat._last_call + self._gap - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            OpenRouterChat._last_call = time.monotonic()
+            with OpenRouterChat._pace:  # the next free moment is this call's; wait outside
+                now = time.monotonic()
+                at = max(now, OpenRouterChat._last_call + self._gap)
+                OpenRouterChat._last_call = at
+            if at > now:
+                time.sleep(at - now)
         return self._http.post(
             self._url,
             headers={"Authorization": f"Bearer {self.api_key}"},

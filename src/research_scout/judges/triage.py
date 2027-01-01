@@ -151,6 +151,7 @@ class TriageJudge:
         self.max_items = max_items
         self.explore_share = explore_share
         self.read_more = read_more  # read_more.ReadMoreConfig, or None to stop at max_items
+        self.reader: Any = None  # free_reading.FreeReader while one is at work
         # The model and prompt are part of the version: change either and the library is
         # re-judged next to the old scores, which is what makes the two comparable.
         self.system = system_prompt(guidance)

@@ -54,14 +54,18 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/brief_fit.py`](../src/research_scout/brief_fit.py) | Fits the brief into a prompt without losing its end. |
 | [`research_scout/caps.py`](../src/research_scout/caps.py) | Hard spend caps. |
 | [`research_scout/card_sign.py`](../src/research_scout/card_sign.py) | Signed A2A Agent Cards (A2A spec section 8.4; docs/ai-security.md). |
+| [`research_scout/chart_backtest.py`](../src/research_scout/chart_backtest.py) | Backtest of the chart scout's patterns on past daily prices (docs/chart-backtest.md). |
+| [`research_scout/charts.py`](../src/research_scout/charts.py) | The chart scout (docs/charts.md): named chart patterns on daily bars, logged as paper forecasts and scored on calibration. |
 | [`research_scout/claude_parse.py`](../src/research_scout/claude_parse.py) | One structured question to Claude over the Anthropic API: a prompt in, a checked object out. |
 | [`research_scout/clock.py`](../src/research_scout/clock.py) | The few ways this package writes, reads and cuts time, in one place. |
 | [`research_scout/cloud.py`](../src/research_scout/cloud.py) | Cloud persistence for the library: one SQLite file in a Cloud Storage bucket. |
 | [`research_scout/cloud_alerts.py`](../src/research_scout/cloud_alerts.py) | Google Cloud's own alerts, told by the avatar instead of by email (docs/cloud-alerts.md). |
 | [`research_scout/collector_summary.py`](../src/research_scout/collector_summary.py) | What is waiting in the collector branch, for its draft pull request into main. |
+| [`research_scout/data_agent.py`](../src/research_scout/data_agent.py) | Counts what the owner's Mac pulls through the home internet, and says so while it happens (docs/data-use.md). |
 | [`research_scout/dates.py`](../src/research_scout/dates.py) | The dates beside a find: when it was found, when its text was last fetched, how old it is. |
 | [`research_scout/depth.py`](../src/research_scout/depth.py) | The ladder: from a one-line hook down to the source, one tap a rung, and how far he went. |
 | [`research_scout/details.py`](../src/research_scout/details.py) | Extra evidence for vetting, fetched only for the few items that are escalated. |
+| [`research_scout/dow.py`](../src/research_scout/dow.py) | Dow theory as one small tool (docs/dow-theory.md): which way the market's main trend points, read from two averages that have to agree. |
 | [`research_scout/errtext.py`](../src/research_scout/errtext.py) | Error text that is safe to log, store and show. |
 | [`research_scout/evaluate.py`](../src/research_scout/evaluate.py) | Compare two judge versions on the same library items. |
 | [`research_scout/expedition_camp.py`](../src/research_scout/expedition_camp.py) | The expedition's camp: the hosted computers where the avatar works while it is away. |
@@ -72,6 +76,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/fence.py`](../src/research_scout/fence.py) | Fencing strangers' text before a model reads it (docs/ai-security.md). |
 | [`research_scout/figures.py`](../src/research_scout/figures.py) | A picture on the card: the paper's own key figure, by its address. |
 | [`research_scout/flow.py`](../src/research_scout/flow.py) | The flow in numbers, and whether it has stopped. |
+| [`research_scout/free_reading.py`](../src/research_scout/free_reading.py) | Reading for free: OpenRouter's free models read what the paid triage places do not reach. |
 | [`research_scout/gateway.py`](../src/research_scout/gateway.py) | Paid challengers from other labs, through Arena's gateway. |
 | [`research_scout/goal.py`](../src/research_scout/goal.py) | One goal a week, set from its weakest number. |
 | [`research_scout/held.py`](../src/research_scout/held.py) | The held pile: what the vetter called promising but thin, followed until it is settled. |
@@ -139,6 +144,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/taste.py`](../src/research_scout/taste.py) | What his useful ratings have in common: a second forecaster, tried beside the first. |
 | [`research_scout/telegram_style.py`](../src/research_scout/telegram_style.py) | Presentation for the Telegram Bot API, shared by chat and background jobs. |
 | [`research_scout/track_record.py`](../src/research_scout/track_record.py) | Who is behind an item: a looked-up record of the source, for the vetter. |
+| [`research_scout/trading_days.py`](../src/research_scout/trading_days.py) | The days the New York Stock Exchange trades, worked out from its holiday rules. |
 | [`research_scout/workshop.py`](../src/research_scout/workshop.py) | The avatar's workshop: small, disclosed pull requests to open-source projects in the owner's fields. |
 | [`research_scout/workshop_agent.py`](../src/research_scout/workshop_agent.py) | The fix loop: read an issue, change a few lines, prove it in the sandbox, review it, or give up. |
 | [`research_scout/workshop_github.py`](../src/research_scout/workshop_github.py) | GitHub calls the workshop makes, as the avatar's own account, and the checks on its token. |

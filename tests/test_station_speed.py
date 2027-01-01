@@ -63,7 +63,26 @@ def test_a_broken_download_goes_on_where_it_stopped(hub: list[str], tmp_path: Pa
 def test_another_file_than_expected_is_deleted(hub: list[str], tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="not the one expected"):
         sp.fetch(model(sha256="0" * 64), tmp_path, pause=0)
-    assert not list(tmp_path.iterdir())
+    assert [p.name for p in tmp_path.iterdir()] == ["tiny.gguf.wrong"]
+
+
+def test_a_file_that_comes_wrong_twice_is_not_downloaded_again(
+    hub: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sp, "MODELS", [model(sha256="0" * 64), model(name="two", file="two.gguf")])
+    monkeypatch.setattr(sp, "FOR_HALOGEN", model(name="three", file="three.gguf"))
+    monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+    again = ["fetch", "--models", str(tmp_path)]
+    with pytest.raises(SystemExit, match="not the one expected"):
+        sp.main(again)  # the service starts it again
+    assert sp.main(again) == 0
+    asked = len(hub)
+    assert sp.main(again) == 0 and len(hub) == asked
+    assert {p.name for p in tmp_path.iterdir()} == {"tiny.gguf.wrong", "two.gguf", "three.gguf"}
+
+
+def test_the_downloads_stay_well_inside_the_homes_monthly_limit() -> None:
+    assert sum(sp.whole(m) for m in [*sp.MODELS, sp.FOR_HALOGEN]) < 400e9
 
 
 def row(**kw: Any) -> dict[str, Any]:

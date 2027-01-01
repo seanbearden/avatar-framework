@@ -2,7 +2,8 @@
 
 A scout run triages `max_items_per_run` items. In the week to 2026-12-25 it collected 4,219 and
 triaged 978, and whether the rest held anything good could not be known, because nothing read it.
-This reads it, for `days` days from the first run that has it, and then stops by itself.
+This reads it, for `days` days from the first run that has it, and then stops by itself. It was a
+trial of a week; on 2027-01-01 the owner chose to keep it (`days: 3650`, ALWAYS).
 
 The usual places are filled first and by the usual rule (pipeline.select_for_triage). The rest is
 read after them: items first seen in the last `window_hours`, best keyword score first. It has its
@@ -35,6 +36,7 @@ from .models import Item
 
 PURPOSE = "triage-more"
 CURSOR = "triage:more"  # when it began and for how many days, as JSON
+ALWAYS = 3650.0  # as many days or more: kept on, so the digest counts the last week only
 TOLD_FOR = timedelta(days=7)  # the result stays in the digest this long, while ratings come in
 
 
@@ -81,8 +83,10 @@ def the_rest(
     cfg: ReadMoreConfig,
     now: datetime,
     skip_sources: Collection[str] = (),
+    skip: Collection[str] = (),
 ) -> list[Item]:
-    """What came in lately and is still unread, best keyword score first."""
+    """What came in lately and is still unread, best keyword score first. `skip` names items to
+    leave out."""
     recent = library.first_seen_since(now - timedelta(hours=cfg.window_hours))
     # An item whose paid call gave no usable answer is not paid for again here.
     failed = {
@@ -93,7 +97,10 @@ def the_rest(
     ids = [
         w.id
         for w in library.waiting(judge.name, version)
-        if w.id in recent and w.id not in failed and w.source not in skip_sources
+        if w.id in recent
+        and w.id not in failed
+        and w.id not in skip
+        and w.source not in skip_sources
     ]
     prior = library.scores("keyword")
     ids.sort(key=lambda i: (-prior.get(i, 0.0), i))
@@ -139,7 +146,7 @@ def read_the_rest(
 # ---- what came of it -----------------------------------------------------------------------------
 
 
-def _reached(library: Library, since: str) -> set[str]:
+def reached(library: Library, since: str) -> set[str]:
     return {
         r[0]
         for r in library.db.execute(
@@ -173,11 +180,11 @@ def results(library: Library, began: datetime) -> dict[str, dict[str, Any]]:
         payload = json.loads(r["payload"] or "{}")
         if not on_trial(payload) and payload.get("escalated_for") == "threshold":
             verdicts.setdefault(r["item_id"], str(payload.get("verdict")))
-    reached, labels = _reached(library, since), library.labels()
+    shown, labels = reached(library, since), library.labels()
     out: dict[str, dict[str, Any]] = {}
     for name, extra in (("more", True), ("usual", False)):
         mine = {i for i, more in read.items() if more is extra}
-        sent = mine & reached
+        sent = mine & shown
         out[name] = {
             "read": len(mine),
             "vetted": sum(i in verdicts for i in mine),
@@ -199,7 +206,7 @@ def _said(name: str, c: dict[str, Any]) -> str:
 
 
 def digest_lines(library: Library, now: datetime) -> list[str]:
-    """The count so far, while it runs and for a week after."""
+    """The count so far, while it runs and for a week after. Kept on, the count of a week."""
     kept = _began(library)
     if kept is None:
         return []
@@ -207,14 +214,22 @@ def digest_lines(library: Library, now: datetime) -> list[str]:
     ends = began + timedelta(days=days)
     if now < began or now >= ends + TOLD_FOR:
         return []
+    always = days >= ALWAYS
+    if always:
+        began = max(began, now - TOLD_FOR)
     usd = library.db.execute(
         "SELECT COALESCE(SUM(usd), 0) FROM costs WHERE purpose = ? AND ts >= ?",
         (PURPOSE, utc_iso(began)),
     ).fetchone()[0]
     counted = results(library, began)
     day = f"day {(now - began).days + 1} of {days:g}" if now < ends else "ended"
+    span = (
+        f"the last {TOLD_FOR.days} days, {money(float(usd))}"
+        if always
+        else f"{day}, {money(float(usd))} so far"
+    )
     return [
-        f"**Reading past the usual limit** ({day}, {money(float(usd))} so far):",
+        f"**Reading past the usual limit** ({span}):",
         "",
         _said("Extra items", counted["more"]),
         _said("The usual ones", counted["usual"]),

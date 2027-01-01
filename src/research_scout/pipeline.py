@@ -337,6 +337,14 @@ def select_for_triage(
     followed = followed[: round(room * FEED_TRIAGE_SHARE)]
     taken |= {i.id for i in followed}
     first = peers + popular + picked + scouted + followed
+    # What free models read past the usual places and liked best (free_reading.py). Keywords had
+    # put these behind the rest, and in the week that read everything most useful finds were there.
+    if (reader := getattr(judge, "reader", None)) is not None:
+        best = reader.favourites()
+        free = [i for i in pool if i.id in best and i.id not in taken]
+        free.sort(key=lambda i: (last(i), -best[i.id], i.id))
+        first += free[: reader.places(judge.max_items - len(first))]
+        taken = {i.id for i in first}
     pool = [i for i in pool if i.id not in taken]
     slots = judge.max_items - len(first)
     prior = library.scores("keyword")
@@ -374,6 +382,8 @@ def run_triage(
     the run's usual places is read after them, under a budget and a time limit of its own."""
     now = now or datetime.now(UTC)
     out: dict[str, Any] = {"judged": 0, "skipped": 0, "usd": 0.0, "stopped": None}
+    if judge.reader is not None:
+        judge.reader.collect()
     chosen = select_for_triage(library, judge, interests, run_id)
     items = ((item, {"explore": explored}) for item, explored in chosen)
     more = reading_more(library, judge.read_more, now)
@@ -397,6 +407,8 @@ def run_triage(
                 skip_sources={PEER_SOURCE},
             )
             out["judged"] += out["more"]["judged"]
+    if judge.reader is not None:  # from here on it reads what this run's places left
+        judge.reader.feed(now)
     out["usd"] = round(judge.ledger.job_spent, 6)
     return out
 

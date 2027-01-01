@@ -28,6 +28,7 @@ from __future__ import annotations
 import io
 import re
 import time
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -247,6 +248,24 @@ def arxiv_id(item: Item) -> str | None:
 TRY_LATER = frozenset({401, 403, 429, 500, 502, 503, 504})
 
 
+class KeptPages:
+    """The HTML pages of papers opened in one run, compressed, so that the step that prepares
+    the cards (briefs.py) reads what the vetter's step fetched and arXiv is asked once."""
+
+    def __init__(self, most: int = 60) -> None:
+        self._most = most
+        self._pages: dict[str, tuple[bytes, str]] = {}
+
+    def keep(self, paper_id: str, html: str, url: str) -> None:
+        if len(self._pages) < self._most:
+            self._pages[paper_id] = (zlib.compress(html.encode("utf-8", "replace")), url)
+
+    def take(self, paper_id: str) -> tuple[str, str] | None:
+        """(the page, the address it came from), once: it is let go when it is taken."""
+        found = self._pages.pop(paper_id, None)
+        return (zlib.decompress(found[0]).decode("utf-8"), found[1]) if found else None
+
+
 class PaperReader:
     """Fetches paper text, keeping arXiv's requested gap between calls."""
 
@@ -256,7 +275,9 @@ class PaperReader:
         *,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        kept: KeptPages | None = None,
     ) -> None:
+        self._kept = kept
         self._http = client
         self._sleep = sleep
         self._clock = clock
@@ -287,6 +308,8 @@ class PaperReader:
             sections = html_sections(resp.text)
             text = whole(sections, full) if full else select(sections)
             if len(text) >= MIN_USEFUL_CHARS:
+                if self._kept is not None:
+                    self._kept.keep(paper_id, resp.text, str(resp.url))
                 return text, "paper_html"
         down = resp is None or resp.status_code in TRY_LATER
         resp = self._get(PDF_URL.format(arxiv_id=paper_id))

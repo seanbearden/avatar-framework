@@ -479,6 +479,26 @@ class Library:
             return data if isinstance(data, dict) else {}
         return {}
 
+    def latest_judgement(self, judge: str, item_id: str) -> Judgement | None:
+        """`latest_payload` with the score and the problem that go with it, or None."""
+        for r in self.db.execute(
+            "SELECT judge_version, score, problem_id, payload FROM judgements "
+            "WHERE judge=? AND item_id=? ORDER BY id DESC",
+            (judge, item_id),
+        ):
+            if on_trial(r["payload"]):
+                continue
+            data = json.loads(r["payload"])
+            return Judgement(
+                judge=judge,
+                judge_version=r["judge_version"],
+                item_id=item_id,
+                score=r["score"],
+                problem_id=r["problem_id"],
+                payload=data if isinstance(data, dict) else {},
+            )
+        return None
+
     def latest_version(self, judge: str) -> str | None:
         """The version this judge itself last judged under.
 

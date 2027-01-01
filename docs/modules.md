@@ -91,6 +91,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/mirror.py`](../src/research_scout/mirror.py) | A read-only copy of the library in BigQuery, refreshed after every scheduled run. |
 | [`research_scout/modelconfig.py`](../src/research_scout/modelconfig.py) | Model configuration (config/models.yaml) and the chat-model factory. |
 | [`research_scout/models.py`](../src/research_scout/models.py) | Shared data types for the scout. |
+| [`research_scout/moltbook_benchmark.py`](../src/research_scout/moltbook_benchmark.py) | Freeze a puzzle benchmark's answer key, then check its readings offline. |
 | [`research_scout/outside.py`](../src/research_scout/outside.py) | The watcher outside Google: decides when the avatar moves to AWS, and when it comes back. |
 | [`research_scout/pace.py`](../src/research_scout/pace.py) | A lane that has had nothing for the owner in two weeks slows down to once a week. |
 | [`research_scout/papers.py`](../src/research_scout/papers.py) | Full text of an arXiv paper, cut down to the parts a sceptical reader needs. |
@@ -131,6 +132,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/huggingface.py`](../src/research_scout/sources/huggingface.py) | Hugging Face source: what its community picked out, made or wrote, read from its public Hub API. |
 | [`research_scout/sources/releases.py`](../src/research_scout/sources/releases.py) | Releases source: new versions of a short list of GitHub projects, with the project's own notes. |
 | [`research_scout/sources/scouting.py`](../src/research_scout/sources/scouting.py) | Scouting source: what the scouting rounds of an expedition found, a few each night. |
+| [`research_scout/station_speed.py`](../src/research_scout/station_speed.py) | The AI workstation's speed test (docs/workstation.md): real tokens per second, small models to large. |
 | [`research_scout/stopbutton.py`](../src/research_scout/stopbutton.py) | The stop button on the owner's desk, and /stop on Telegram: the whole avatar stops (docs/stopbutton.md). |
 | [`research_scout/tailwag.py`](../src/research_scout/tailwag.py) | The tail-wag: the avatar's own forecast that the owner will rate a card useful. |
 | [`research_scout/taste.py`](../src/research_scout/taste.py) | What his useful ratings have in common: a second forecaster, tried beside the first. |

@@ -225,6 +225,8 @@ def ladder_row(tid: str, rung: str, record: dict[str, Any]) -> list[dict[str, st
         row.append({"text": "Brief · 5 min", "callback_data": f"d2:{tid}"})
     if record.get("source_button") and record.get("url"):
         row.append({"text": "Source", "callback_data": f"ds:{tid}"})
+    if rung == "hook" and record.get("x"):
+        row.append({"text": "Post on X", "url": str(record["x"])})
     return row
 
 
@@ -247,14 +249,20 @@ def write_card(blobs: Blobs, tid: str, record: dict[str, Any]) -> None:
 
 
 def prepare(
-    lib: Library, blobs: Blobs, cfg: DepthConfig, item: Item, tid: str, now: datetime
+    lib: Library,
+    blobs: Blobs,
+    cfg: DepthConfig,
+    item: Item,
+    tid: str,
+    now: datetime,
+    x_url: str = "",
 ) -> dict[str, Any]:
     """Write what this card's rungs will say to the chat bucket, and return that record. Called
     with the card's claim, before the card goes out: a button whose rung is not on file would
     answer "no longer on file".
 
     What an earlier card for the same ticket left there (a prediction he has answered, a
-    recall question) is kept."""
+    recall question) is kept. `x_url` is where the card's "Post on X" leads (xposts.for_card)."""
     link = not cfg.source_button
     vet = lib.latest_payload("vet", item.id)
     triage = lib.latest_payload("triage", item.id)
@@ -268,6 +276,7 @@ def prepare(
             "one": one_minute(item, vet, triage, link=link),
             "five": five_minutes(item, brief, link=link) if brief else "",
             "source_button": bool(cfg.source_button),
+            "x": x_url,
         }
     )
     write_card(blobs, tid, record)

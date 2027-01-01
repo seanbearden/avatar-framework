@@ -223,10 +223,11 @@ def source_record_fn(v: VettingConfig) -> Any:
     return TrackRecord()
 
 
-def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
+def build_vet(library: Any, cfg: ModelConfig, triage: Any, kept: Any = None) -> Any:
     """The vetting judge for this run, or None while it is switched off.
 
-    It shares the triage judge's ledger, so the per-job cap covers both of them together.
+    It shares the triage judge's ledger, so the per-job cap covers both of them together. `kept`
+    (papers.KeptPages) holds the papers it opens for the step that prepares the cards.
     """
     if not cfg.vetting.enabled or triage is None:
         return None
@@ -245,7 +246,9 @@ def build_vet(library: Any, cfg: ModelConfig, triage: Any) -> Any:
         peer_items=v.peer_items_per_run,
         peer_controls=v.peer_controls if v.fetch_peer_pages else None,
         detail_fn=(
-            DetailFetcher(readmes=v.fetch_readme, papers=v.fetch_papers, pages=v.fetch_peer_pages)
+            DetailFetcher(
+                readmes=v.fetch_readme, papers=v.fetch_papers, pages=v.fetch_peer_pages, kept=kept
+            )
             if v.fetch_readme or v.fetch_papers or v.fetch_peer_pages
             else None
         ),

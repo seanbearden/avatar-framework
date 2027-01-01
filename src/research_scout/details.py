@@ -42,7 +42,7 @@ from email.message import Message
 import httpx
 
 from .models import Item
-from .papers import PaperReader, arxiv_id
+from .papers import KeptPages, PaperReader, arxiv_id
 from .safeurl import ACCEPT_ENCODING, UnsafeAddress, check_url, read_up_to, resolve, within
 
 REPO_URL = "https://api.github.com/repos/{full_name}"
@@ -416,7 +416,9 @@ class DetailFetcher:
         papers: bool = True,
         pages: bool = True,
         resolver: object | None = None,
+        kept: KeptPages | None = None,
     ) -> None:
+        self._kept = kept
         self.readmes = readmes
         self.papers = papers
         self.pages = pages
@@ -427,7 +429,7 @@ class DetailFetcher:
     def _client(self) -> httpx.Client:
         if self._http is None:
             self._http = httpx.Client(timeout=30.0, headers={"User-Agent": USER_AGENT})
-            self._reader = PaperReader(self._http)
+            self._reader = PaperReader(self._http, kept=self._kept)
         return self._http
 
     def __call__(self, item: Item) -> Evidence:

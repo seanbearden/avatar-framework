@@ -117,6 +117,8 @@ MCP_MAX_WAITS_PER_MINUTE_ALL = 240
 # five cents each at the vetting model's price, inside the caps above, never on top.
 ASKED_MAX_TOPICS_PER_DAY = 5
 ASKED_MAX_USD_PER_RUN = 0.40
+# Notes his other projects leave for the avatar (exchange.py), all projects together.
+EXCHANGE_MAX_NOTES_PER_DAY = 20
 
 # The workshop (docs/workshop.md): pull requests to other people's projects from the avatar's
 # own account. Maintainers' attention is the scarce thing here, so the limits are on how often it

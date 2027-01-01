@@ -313,6 +313,8 @@ def replicate(
         cipher = encrypt(plain, recipients)
     except Exception as exc:  # noqa: BLE001
         return {"encrypt": f"{type(exc).__name__}: {exc}"[:300]}
+    size = len(plain)
+    del plain  # the library twice over is enough to hold while it is sent
     # Readers sort keys. Keep the old seconds prefix and sort after legacy "-g" names.
     stamp = f"{_stamp(now)}-t{now.microsecond:06d}"
     suffix = secrets.token_hex(12)
@@ -321,7 +323,7 @@ def replicate(
         "generation": generation,
         "recipients_sha256": recipient_hash,
         "sha256": sha,
-        "size": len(plain),
+        "size": size,
         "encrypted_size": len(cipher),
         "encrypted_sha256": hashlib.sha256(cipher).hexdigest(),
         "created": now.astimezone(UTC).isoformat(),

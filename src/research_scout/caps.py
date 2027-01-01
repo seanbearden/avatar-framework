@@ -187,6 +187,9 @@ BSKY_TALK_MAX_SPEND_PER_MONTH_USD = 10.0  # the writer, inside the monthly cap, 
 ASKS_MAX_CARDS_PER_DAY = 6
 ASKS_MAX_READS_PER_DAY = 40
 ASKS_MAX_SPEND_PER_MONTH_USD = 5.0  # the reader, inside the monthly cap, never on top
+# Comments under the owner's videos, each on a card with a drafted reply (youtube_replies.py).
+YOUTUBE_REPLIES_MAX_CARDS_PER_DAY = 20
+YOUTUBE_REPLIES_MAX_SPEND_PER_MONTH_USD = 5.0  # the writer, inside the monthly cap
 
 # The opportunity lane (docs/opportunities.md): GitHub's API and public pages, no model calls,
 # so no dollars. The limit is on the owner's attention. Config cannot raise it.

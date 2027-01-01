@@ -24,6 +24,7 @@ as TIMESTAMP in UTC.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -424,14 +425,16 @@ def table_rows(db: sqlite3.Connection, table: str, schema: list[tuple[str, str]]
         return b""
     cols = [c for c, _ in schema if c in have]
     kinds = dict(schema)
-    lines: list[str] = []
+    # Row by row into one buffer: a list of every row, their join and its bytes held the largest
+    # table three times over, in a job whose memory is small (2027-01-01).
+    out = io.BytesIO()
     for row in db.execute(f"SELECT {', '.join(cols)} FROM {table}"):  # noqa: S608 - fixed names
         rec = {
             c: (_timestamp(v) if kinds[c] == "TIMESTAMP" else v)
             for c, v in zip(cols, row, strict=True)
         }
-        lines.append(json.dumps(rec, ensure_ascii=False))
-    return ("\n".join(lines) + "\n").encode() if lines else b""
+        out.write(json.dumps(rec, ensure_ascii=False).encode() + b"\n")
+    return out.getvalue()
 
 
 def mirror(library_path: Path, loader: Loader, dataset: str) -> dict[str, Any]:
@@ -470,8 +473,6 @@ class BigQueryLoader:
         self.client = client or bigquery.Client(project=dataset.split(".")[0])
 
     def load(self, table: str, schema: list[tuple[str, str]], ndjson: bytes) -> None:
-        import io
-
         bq = self._bq
         config = bq.LoadJobConfig(
             schema=[bq.SchemaField(name, kind) for name, kind in schema],

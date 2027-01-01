@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import socket
 import sqlite3
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -76,3 +77,11 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     monkeypatch.setattr(socket.socket, "connect_ex", refuse)
     yield attempts
     assert not attempts, f"a test tried to use the network: {attempts}"
+
+
+@pytest.fixture(autouse=True)
+def nobody_in_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new line in front of the models at home for every test: whose turn it is depends on the
+    model that was asked last, and on a clock that some tests replace."""
+    if agent := sys.modules.get("research_scout.reader_agent"):
+        monkeypatch.setattr(agent, "TURNS", agent.Line())

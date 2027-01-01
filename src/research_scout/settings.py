@@ -72,6 +72,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "health": frozenset({"enabled"}),
     "hardware": frozenset({"enabled", "public_url"}),
     "hardware_watch": frozenset({"enabled"}),
+    "bills": frozenset({"enabled"}),
     "box": frozenset({"enabled", "public_url"}),
     "reader": frozenset({"enabled", "public_url"}),
     "netwatch": frozenset({"enabled"}),

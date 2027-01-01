@@ -59,6 +59,8 @@ CARDS = "ratings/cards/"
 RESULT_PREFIX = "follow:"
 # The same for a project of its own from the hobbies study (hobbies_desk.py).
 HOBBY_PREFIX = "hobby:"
+# The same for a blind card of the benchmark for judging finds (bench.py).
+BENCH_PREFIX = "bench:"
 # A card stays rateable this long. The chat bucket drops `ratings/` objects a little later
 # (infra/chat.tf), so the list `sync_taps` reads stays short.
 TICKET_TTL = timedelta(days=30)
@@ -244,6 +246,18 @@ def rate_hobby(lib: Library, card: str, kind: str) -> str:
     return "rated"
 
 
+def rate_blind(lib: Library, name: str, kind: str) -> str:
+    """His answer on a blind card (bench.py). It is the benchmark's and nothing else reads it: these
+    finds were drawn at random, so as ratings they would say that his taste had changed."""
+    bench, _, item_id = name.partition(":")
+    with lib.db:
+        cur = lib.db.execute(
+            "UPDATE bench_cards SET rating = ? WHERE bench = ? AND item_id = ? AND earlier = 0",
+            (kind, bench, item_id),
+        )
+    return "rated" if cur.rowcount else "the card is gone"
+
+
 def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
     """Record the taps not seen before as ratings. None when there is no chat bucket.
 
@@ -278,6 +292,8 @@ def sync_taps(lib: Library, chat_blobs: Blobs | None) -> dict[str, Any] | None:
             outcome = rate_result(lib, item_id.removeprefix(RESULT_PREFIX), kind, tapped or "")
         elif item_id.startswith(HOBBY_PREFIX):
             outcome = rate_hobby(lib, item_id.removeprefix(HOBBY_PREFIX), kind)
+        elif item_id.startswith(BENCH_PREFIX):
+            outcome = rate_blind(lib, item_id.removeprefix(BENCH_PREFIX), kind)
         elif lib.get_item(item_id) is None:
             outcome = "the item is gone"
         else:

@@ -1,4 +1,4 @@
-"""GitHub source: public repositories matching the interest model's queries, found three ways.
+"""GitHub source: public repositories matching the interest model's queries, found four ways.
 
     new      created since the last run, with at least `github_min_stars` stars
     rising   created in the last `github_rising_days` days, pushed since the last run, with at
@@ -6,6 +6,8 @@
     popular  no search words at all: any young repository with very many stars, and any
              repository of any age under one of the listed GitHub topics that clears that
              topic's bar (`github_popular`)
+    small    narrow searches with no bar on stars, for a subject whose good work is too young to
+             have any (`github_small`): only ones with a README, which comes along
 
 The first search alone brought almost nothing worth reading: a repository a day or two old is
 usually a name, a one-line description and no README, and the best of a day's crop had one to
@@ -46,7 +48,7 @@ import httpx
 
 from ..details import readme_start
 from ..errtext import error_text
-from ..interests import GithubPopular, InterestModel
+from ..interests import GithubPopular, GithubSmall, InterestModel
 from ..models import Item
 from .base import BAD_ENTRY, register, skipped_note
 
@@ -135,7 +137,8 @@ class GithubSource:
         self._skipped: list[int] = []
 
     def fetch(self, since: datetime, interests: InterestModel) -> list[Item]:
-        if not interests.github_queries and interests.github_popular is None:
+        extra = interests.github_popular or interests.github_small
+        if not interests.github_queries and extra is None:
             return []
         since = since.astimezone(UTC)
         day = since.date().isoformat()
@@ -192,6 +195,9 @@ class GithubSource:
                     if start := readme_start(item.title, http):
                         item.extra["readme"] = start
                     found[item.id] = item
+            if interests.github_small is not None:
+                for item in self._small(http, since, interests.github_small, found):
+                    found[item.id] = item
         finally:
             if own:
                 http.close()
@@ -203,6 +209,41 @@ class GithubSource:
         if self._skipped:
             self.notes["repositories"] = skipped_note(self._skipped)
         return list(found.values())
+
+    def _small(
+        self, http: httpx.Client, since: datetime, small: GithubSmall, found: dict[str, Item]
+    ) -> list[Item]:
+        """Repositories of the narrow searches that the library does not have, with a README.
+        The searches take turns, latest push first. They look back the whole `days` every time:
+        what was not taken on one night is there on the next."""
+        born = (since - timedelta(days=small.days)).date().isoformat()
+        pause = PAUSE_S if auth_headers() else PAUSE_NO_TOKEN_S
+        lists: list[list[Item]] = []
+        try:
+            for q in small.queries:
+                self._sleep(pause)
+                resp = http.get(
+                    API_URL,
+                    params={"q": f"{q} created:>={born}", "sort": "updated", "per_page": PAGE},
+                )
+                resp.raise_for_status()
+                lists.append(parse_repos(resp.json(), "small", self._skipped))
+        except (httpx.HTTPError, ValueError) as exc:  # what was read before it is still good
+            self.warnings["small"] = error_text(exc, 200)
+        new = {
+            i.id: i
+            for turn in zip_longest(*lists)
+            for i in turn
+            if i is not None and i.id not in self.known and i.id not in found
+        }
+        taken: list[Item] = []
+        for item in list(new.values())[: small.per_run * 4]:  # some have no README
+            if start := readme_start(item.title, http):
+                item.extra["readme"] = start
+                taken.append(item)
+            if len(taken) == small.per_run:
+                break
+        return taken
 
     def _took_off(self, item: Item, popular: GithubPopular) -> bool:
         """Whether a repository the library has gained enough stars to be read again."""

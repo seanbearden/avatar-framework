@@ -132,7 +132,7 @@ Generated from the first sentence of each file. Files named there that you canno
 | [`research_scout/sources/base.py`](../src/research_scout/sources/base.py) | Source plug-ins. |
 | [`research_scout/sources/federalregister.py`](../src/research_scout/sources/federalregister.py) | Federal Register source: new US federal rules and proposed rules, by agency and search term. |
 | [`research_scout/sources/feeds.py`](../src/research_scout/sources/feeds.py) | Feed source: RSS 2.0 and Atom feeds named in the interest model. |
-| [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found three ways. |
+| [`research_scout/sources/github.py`](../src/research_scout/sources/github.py) | GitHub source: public repositories matching the interest model's queries, found four ways. |
 | [`research_scout/sources/hackernews.py`](../src/research_scout/sources/hackernews.py) | Hacker News source: where new tools are shown before they are mainstream. |
 | [`research_scout/sources/huggingface.py`](../src/research_scout/sources/huggingface.py) | Hugging Face source: what its community picked out, made or wrote, read from its public Hub API. |
 | [`research_scout/sources/releases.py`](../src/research_scout/sources/releases.py) | Releases source: new versions of a short list of GitHub projects, with the project's own notes. |

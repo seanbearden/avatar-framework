@@ -319,10 +319,10 @@ class Library:
         return out
 
     def popular_ids(self) -> frozenset[str]:
-        """The repositories the popular scan brought (sources/github.py)."""
+        """The repositories the popular scan and the narrow searches brought (sources/github.py)."""
         rows = self.db.execute(
             "SELECT id FROM items WHERE source='github' "
-            "AND json_extract(extra, '$.found_by')='popular'"
+            "AND json_extract(extra, '$.found_by') IN ('popular', 'small')"
         )
         return frozenset(r["id"] for r in rows)
 

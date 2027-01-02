@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .settings import validated
 
@@ -101,6 +101,20 @@ class GithubPopular(BaseModel):
         return v
 
 
+class GithubSmall(BaseModel):
+    """Narrow searches for repositories that few people have seen, with no bar on stars.
+
+    For a subject where the good work is days or weeks old and has no stars yet. What replaces
+    the stars is a README to read: one without is left out.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    queries: list[str] = Field(default_factory=list, description="GitHub search terms, narrow")
+    days: int = Field(default=120, ge=1, le=730, description="Oldest repository")
+    per_run: int = Field(default=10, ge=1, le=50, description="Most new ones taken in a run")
+
+
 class HuggingFace(BaseModel):
     """What is read on Hugging Face (sources/huggingface.py): the papers its members put forward
     each day, the models, datasets and Spaces that are taking off, and its blog."""
@@ -140,6 +154,9 @@ class InterestModel(BaseModel):
     github_rising_days: int = Field(default=0, ge=0, le=730)
     github_rising_min_stars: int = Field(default=50, ge=1)
     github_popular: GithubPopular | None = None  # off unless the file asks
+    github_small: GithubSmall | None = None  # the same
+    # Problems whose finds are also kept for the owner's Claude projects (shared_finds.py).
+    share: list[str] = Field(default_factory=list)
     huggingface: HuggingFace | None = None  # off unless the file asks
     scouting: Scouting | None = None  # off unless the file asks
     # Projects whose new versions are read, as "owner/name" (sources/releases.py).
@@ -167,6 +184,12 @@ class InterestModel(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("problem ids must be unique")
         return v
+
+    @model_validator(mode="after")
+    def _shared_are_problems(self) -> InterestModel:
+        if unknown := set(self.share) - {p.id for p in self.problems}:
+            raise ValueError(f"share names no problem: {', '.join(sorted(unknown))}")
+        return self
 
     def fingerprint(self) -> str:
         """Changes whenever the model changes, so judgements made under an older interest model
